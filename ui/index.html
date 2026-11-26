@@ -475,6 +475,17 @@
         </summary>
         <div class="rows">
           <div class="row">
+            <div class="row-label"><div id="appleLabel">Structure with Apple Intelligence</div><div class="row-desc" id="appleDesc">Turns what you said into clear points before it is typed, using Apple Intelligence on this Mac. Nothing is added and nothing leaves this Mac.</div></div>
+            <button class="switch" id="appleSwitch" role="switch" aria-checked="false" aria-labelledby="appleLabel"></button>
+          </div>
+          <div class="row" id="appleStyleRow" hidden>
+            <div class="row-label">Format</div>
+            <div class="row-ctl"><select class="select" id="appleStyle" aria-label="Format">
+              <option value="structured">Bullet points</option>
+              <option value="clean">Clean sentences</option>
+            </select></div>
+          </div>
+          <div class="row">
             <div class="row-label"><div id="turboLabel">Turbo</div><div class="row-desc" id="turboDesc">Tidies up each dictation on this Mac before it is typed. A little slower.</div></div>
             <button class="switch" id="turboSwitch" role="switch" aria-checked="false" aria-labelledby="turboLabel"></button>
           </div>
@@ -658,7 +669,7 @@
     else if (name === 'history'){ loadHistory(); }
     else {
       send('get_shortcuts'); send('get_languages'); send('get_vocabulary'); send('get_backup_status');
-      send('get_privacy'); send('get_turbo'); send('get_theme'); send('get_about');
+      send('get_privacy'); send('get_turbo'); send('get_apple_refine'); send('get_theme'); send('get_about');
     }
   }
   function go(name, section){
@@ -1243,6 +1254,20 @@
   $('clearNo').addEventListener('click', () => askClear(false));
   $('clearYes').addEventListener('click', () => { send('clear_history'); askClear(false); send('get_home'); });
 
+  /* ---------- advanced: Apple Intelligence refine ---------- */
+  $('appleSwitch').addEventListener('click', () => send('set_apple_refine', {on: !isOn($('appleSwitch'))}));
+  $('appleStyle').addEventListener('change', e => send('set_apple_refine', {on: true, style: e.target.value}));
+  function onAppleRefine(p){
+    const on = !!p.enabled, avail = p.available !== false;
+    setSwitch($('appleSwitch'), on && avail);
+    $('appleSwitch').disabled = !avail;
+    $('appleDesc').textContent = avail
+      ? 'Turns what you said into clear points before it is typed, using Apple Intelligence on this Mac. Nothing is added and nothing leaves this Mac.'
+      : (p.reason || 'Apple Intelligence is not available on this Mac.');
+    show($('appleStyleRow'), on && avail);
+    $('appleStyle').value = p.style || 'structured';
+  }
+
   /* ---------- advanced: turbo ---------- */
   $('turboSwitch').addEventListener('click', () => send('set_turbo', {on: !isOn($('turboSwitch'))}));
   $('turboStyle').addEventListener('change', e => send('set_turbo_style', {style: e.target.value}));
@@ -1328,6 +1353,7 @@
     feature_ack: onFeatureAck,
     turbo_status: onTurbo,
     turbo_progress: onTurboProgress,
+    apple_refine: onAppleRefine,
     saved_prompts: onSaved,
     saved_uuids: onSavedUuids,
     vocabulary: onVocabulary,

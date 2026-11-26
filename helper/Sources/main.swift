@@ -294,6 +294,13 @@ case "transcribe-file":
     dispatchMain()
 case "blend":
     exit(blendCommand())
+case "refine":
+    let rest = Array(arguments.dropFirst())
+    Task { @MainActor in
+        let code = await refineCommand(rest)
+        exit(code)
+    }
+    dispatchMain()
 case "diagnose":
     Task { @MainActor in
         let code = await diagnose()

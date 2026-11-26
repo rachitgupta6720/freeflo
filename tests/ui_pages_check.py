@@ -43,6 +43,7 @@ INDEX_ACTIONS = {
     # added in this version (see the integration notes)
     'get_languages', 'set_languages', 'get_about', 'reveal_logs',
     'copy_diagnostics', 'open_setup', 'check_updates', 'download_update',
+    'get_apple_refine', 'set_apple_refine',
     # handled inside ui/window.py, never reach app.py
     'window_style', 'copy_text',
 }
@@ -52,7 +53,7 @@ INDEX_EVENTS = {
     'backup_status', 'privacy', 'theme', 'feature_ack', 'turbo_status',
     'turbo_progress', 'vocabulary',
     'languages', 'language_progress', 'about', 'update_status',
-    'window_style', 'window_shown',
+    'window_style', 'window_shown', 'apple_refine',
 }
 OB_ACTIONS = {'ob_get_state', 'ob_get_state_fresh', 'ob_grant_mic',
               'ob_grant_accessibility', 'ob_set_consent', 'ob_test_start',
@@ -263,7 +264,7 @@ push(wv, 'navigate', {'view': 'settings'})
 check('navigate settings fetches its data',
       js(wv, "document.getElementById('v-settings').classList.contains('on')") and
       acts(n) == ['get_shortcuts', 'get_languages', 'get_vocabulary', 'get_backup_status', 'get_privacy',
-                  'get_turbo', 'get_theme', 'get_about'], acts(n))
+                  'get_turbo', 'get_apple_refine', 'get_theme', 'get_about'], acts(n))
 push(wv, 'navigate', {'view': 'saved'})
 check('alias saved -> History, Saved tab',
       js(wv, "document.getElementById('v-history').classList.contains('on')") and

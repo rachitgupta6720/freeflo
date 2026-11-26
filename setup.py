@@ -141,6 +141,7 @@ OPTIONS = {
         'hotkey',
         'engine.speech',
         'engine.locales',
+        'engine.apple_refiner',
         'engine.vocabulary',
         'engine.injector',
         'engine.gauth',

@@ -105,6 +105,27 @@ except Exception:                       # pragma: no cover
 
 import config
 
+
+def _to_python(value):
+    """A WebKit script-message body as plain Python values.
+
+    WebKit hands JS objects/arrays over as NSDictionary/NSArray proxies,
+    which are not ``dict``/``list`` - ``isinstance(x, (list, tuple))`` is
+    False for an NSArray and ``str()`` of one is '(\\n    "hi-IN"\\n)'. That
+    silently dropped the second language picked in Settings. Convert once,
+    here, so every handler sees ordinary dicts, lists and strings."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return str(value)       # objc.pyobjc_unicode -> str
+    if hasattr(value, 'keys') and hasattr(value, 'objectForKey_'):
+        return {str(k): _to_python(value.objectForKey_(k)) for k in value.keys()}
+    if isinstance(value, dict):
+        return {str(k): _to_python(v) for k, v in value.items()}
+    if hasattr(value, 'objectAtIndex_') or isinstance(value, (list, tuple)):
+        return [_to_python(v) for v in value]
+    return value
+
 log = logging.getLogger('freeflo.window')
 
 APPEARANCES = ('system', 'light', 'dark')
@@ -275,7 +296,7 @@ class _Bridge(NSObject):
     # --- JS -> Python. WebKit delivers this on the main thread. ---
     def userContentController_didReceiveScriptMessage_(self, ucc, message):
         try:
-            self._cb(message.body())
+            self._cb(_to_python(message.body()))
         except Exception:
             # Never silently: a handler bug swallowed here used to leave the
             # page waiting forever with nothing in the log.

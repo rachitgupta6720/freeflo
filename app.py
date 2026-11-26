@@ -13,7 +13,7 @@ import config as cfg
 from engine import speech, injector, locales
 from engine.vocabulary import Vocabulary, VocabularyError
 from engine import history, saved, gauth, backup, logs, updater, telemetry
-from engine import refiner, model_manager
+from engine import refiner, model_manager, apple_refiner
 from engine import setup_state
 from hotkey import HotkeyListener
 from ui.hud import HUD
@@ -1107,6 +1107,16 @@ class FreefloApp(rumps.App):
             self._start_update_download()
         elif action == 'get_turbo':
             self._send_turbo_status()
+        elif action == 'get_apple_refine':
+            self._send_apple_refine_status()
+        elif action == 'set_apple_refine':
+            s = cfg.load()
+            s['apple_refine_enabled'] = self._body_flag(body, 'on', False)
+            style = str(body.get('style') or s.get('apple_refine_style') or 'structured')
+            if style in apple_refiner.STYLES:
+                s['apple_refine_style'] = style
+            cfg.save(s)
+            self._send_apple_refine_status()
         elif action == 'set_turbo':
             self._set_turbo(bool(body.get('on')))
         elif action == 'set_turbo_style':
@@ -1182,6 +1192,24 @@ class FreefloApp(rumps.App):
 
     def _send_turbo_status(self):
         threading.Thread(target=self._send_turbo_status_now, daemon=True).start()
+
+    def _send_apple_refine_status(self):
+        """Apple Intelligence refine: on/off, style, and whether this Mac can
+        run it. The availability check spawns the helper, so it runs off the
+        main thread."""
+        def work():
+            s = cfg.load()
+            try:
+                available, reason = apple_refiner.availability()
+            except Exception:
+                available, reason = False, 'helper_failed'
+            self._push_ui('apple_refine', {
+                'enabled': bool(s.get('apple_refine_enabled')),
+                'style': s.get('apple_refine_style', 'structured'),
+                'available': available,
+                'reason': apple_refiner.reason_text(reason),
+            })
+        threading.Thread(target=work, daemon=True, name='apple-refine-status').start()
 
     def _send_turbo_status_now(self):
         from engine import models as _models
@@ -2207,8 +2235,10 @@ class FreefloApp(rumps.App):
         try:
             primary = str(body.get('primary') or '')
             additional = body.get('additional') or []
-            if not isinstance(additional, (list, tuple)):
+            if isinstance(additional, str) or not hasattr(additional, '__iter__'):
                 additional = [additional]
+            else:
+                additional = list(additional)   # list, tuple or NSArray
             additional = [str(a) for a in additional if a]
         except Exception:
             return
@@ -3133,7 +3163,11 @@ class FreefloApp(rumps.App):
             return (note, 'error' if flagged else 'info', 2.2)
 
         settings = cfg.load()
-        if settings.get('turbo_enabled') and refiner.is_ready():
+        if settings.get('apple_refine_enabled'):
+            # Apple's on-device model: structure what was said. Falls back to
+            # the transcript unchanged on any problem (see apple_refiner).
+            text = apple_refiner.refine(text, settings.get('apple_refine_style', 'structured'))
+        elif settings.get('turbo_enabled') and refiner.is_ready():
             text = refiner.refine(text, settings.get('turbo_style', 'natural'))
 
         notice = None

@@ -1077,6 +1077,27 @@ class AppFlow(unittest.TestCase):
         self.dictate()
         self.assertEqual(self.commands('start')[-1]['languages'], ['en-IN', 'hi-IN'])
 
+    def test_second_language_from_webkit_nsarray_is_kept(self):
+        # WebKit delivers JS arrays as NSArray, not list: the second language
+        # used to be str()-ed into '(\n "hi-IN"\n)' and silently dropped.
+        from Foundation import NSArray, NSDictionary
+        from ui.window import _to_python
+        india = json.loads(json.dumps(self.INDIA))
+        india['status']['installed'] = ['en-US', 'en-IN', 'hi-IN']
+        self.scenario(default=india)
+        a = self.make({'language': 'en-IN', 'languages': ['en-IN']})
+        a._ui = FakeWindow()
+        a._on_ui_message({'action': 'get_languages'})
+        raw = NSDictionary.dictionaryWithDictionary_({
+            'action': 'set_languages', 'primary': 'en-IN',
+            'additional': NSArray.arrayWithArray_(['hi-IN'])})
+        # Both the bridge conversion and the handler on its own must cope.
+        a._on_ui_message(raw)
+        self.assertEqual(config.load()['languages'], ['en-IN', 'hi-IN'])
+        a._set_languages(['en-IN'])
+        a._on_ui_message(_to_python(raw))
+        self.assertEqual(config.load()['languages'], ['en-IN', 'hi-IN'])
+
     def test_a_language_left_out_of_a_dictation_is_downloaded_by_itself(self):
         india = json.loads(json.dumps(self.INDIA))
         india['started_extra'] = {'missing': ['fr-FR']}
