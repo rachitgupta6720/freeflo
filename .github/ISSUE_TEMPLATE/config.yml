@@ -1,0 +1,8 @@
+# Blank issues stay allowed: the "Report a problem" / "Request a feature" /
+# "Send feedback" buttons in freeflo open a prefilled blank issue (title,
+# label and body) so the reporter can review it before submitting.
+blank_issues_enabled: true
+contact_links:
+  - name: Privacy
+    url: https://github.com/rachitgupta6720/freeflo/blob/main/VISION.md
+    about: What freeflo does and does not send. Your dictated text and audio never leave your Mac.

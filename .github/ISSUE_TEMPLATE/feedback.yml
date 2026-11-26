@@ -1,0 +1,16 @@
+name: Send feedback
+description: What you like, what you do not, anything at all.
+title: "[Feedback] "
+labels: ["feedback"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Your feedback
+    validations:
+      required: true
+  - type: input
+    id: contact
+    attributes:
+      label: How can we reach you? (optional)
+      description: This issue is public.

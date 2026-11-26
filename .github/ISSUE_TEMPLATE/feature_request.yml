@@ -1,0 +1,21 @@
+name: Request a feature
+description: Suggest something freeflo should do.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What would you like freeflo to do?
+      description: Describe the idea and the problem it solves for you.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: How would you use it?
+  - type: input
+    id: contact
+    attributes:
+      label: How can we reach you? (optional)
+      description: This issue is public.

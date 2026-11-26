@@ -123,8 +123,10 @@ ${NOTES}
 step "Building freeflo.app (py2app) — this takes a minute"
 # Bake in the Google OAuth client so the shipped app can offer backup — a
 # double-clicked app has no shell env to read FREEFLO_GOOGLE_* from. The file
-# is gitignored; setup.py bundles it into the app when present. Without the
-# env vars the build still succeeds and backup simply stays unavailable.
+# is gitignored; setup.py bundles it (also finding the main checkout's copy
+# when this is a git worktree) and REFUSES to build without it, and the
+# bundle is checked for it below — v1.5 once shipped without it and every
+# install's backup failed. FREEFLO_ALLOW_NO_BACKUP=1 builds without on purpose.
 # If the env vars are set they (re)generate the file; otherwise an existing
 # google_client.json is kept as-is (never deleted — it may be the only copy of
 # the credential, since it is gitignored).
@@ -135,7 +137,8 @@ if [ -n "${FREEFLO_GOOGLE_CLIENT_ID:-}" ] && [ -n "${FREEFLO_GOOGLE_CLIENT_SECRE
 elif [ -f google_client.json ]; then
     echo "  using existing google_client.json (backup enabled in this build)"
 else
-    echo "  no google_client.json and no FREEFLO_GOOGLE_* — building without backup"
+    echo "  no google_client.json here and no FREEFLO_GOOGLE_* — setup.py will look"
+    echo "  in the main checkout (git worktree) and fail if there is none"
 fi
 rm -rf build dist
 # The helper goes into build/ (py2app's scratch dir too), so it is built AFTER
@@ -151,6 +154,16 @@ fi
 "$PY" setup.py py2app >/dev/null
 [ -d dist/freeflo.app ] || die "Build did not produce dist/freeflo.app."
 [ -x dist/freeflo.app/Contents/Resources/freeflo-helper ] || die "The bundle has no freeflo-helper."
+if [ "${FREEFLO_ALLOW_NO_BACKUP:-0}" != "1" ]; then
+    "$PY" - dist/freeflo.app/Contents/Resources/google_client.json <<'PYEOF' \
+        || die "The bundle has no usable google_client.json — Google Backup would fail for every user. Set FREEFLO_GOOGLE_CLIENT_ID/SECRET (or FREEFLO_ALLOW_NO_BACKUP=1 to ship without backup on purpose)."
+import json, sys
+d = json.load(open(sys.argv[1]))
+sys.exit(0 if d.get('client_id') and d.get('client_secret') else 1)
+PYEOF
+else
+    echo "  WARNING: FREEFLO_ALLOW_NO_BACKUP=1 — this build has no Google Backup" >&2
+fi
 
 # Smoke test the bundle that is about to ship: the bundled helper must
 # transcribe a clip (synthesised with `say`, so no microphone and no

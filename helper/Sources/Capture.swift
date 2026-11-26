@@ -104,6 +104,30 @@ enum InputDevice {
         return value.takeRetainedValue() as String
     }
 
+    /// What kind of device this is ("built-in", "bluetooth", "usb", ...),
+    /// for logs: unlike its name, it never says whose device it is.
+    static func kind(_ id: AudioDeviceID) -> String {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport)
+        guard status == noErr else { return "unknown" }
+        switch transport {
+        case kAudioDeviceTransportTypeBuiltIn: return "built-in"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return "bluetooth"
+        case kAudioDeviceTransportTypeUSB: return "usb"
+        case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeAutoAggregate: return "aggregate"
+        case kAudioDeviceTransportTypeVirtual: return "virtual"
+        case kAudioDeviceTransportTypeAirPlay: return "airplay"
+        case kAudioDeviceTransportTypeThunderbolt: return "thunderbolt"
+        case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return "display"
+        default: return "other"
+        }
+    }
+
     /// Name of the default input device; nil if there is none. Bounded: a
     /// CoreAudio daemon that is not answering yields nil rather than a hang.
     static func defaultName(timeout: Double = 1.0) async -> String? {
@@ -234,7 +258,10 @@ final class MicCapture: Capture, @unchecked Sendable {
                 NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
             }
         }
-        log("mic live: \(InputDevice.name(device) ?? "device \(device)") @ \(Int(format.sampleRate)) Hz, \(format.channelCount) ch")
+        // The kind of device only, never its name: names such as
+        // "Jane's AirPods" carry the person's name into the log, and the log
+        // can end up in a public problem report.
+        log("mic live: \(InputDevice.kind(device)) @ \(Int(format.sampleRate)) Hz, \(format.channelCount) ch")
     }
 
     private func tearDown() {

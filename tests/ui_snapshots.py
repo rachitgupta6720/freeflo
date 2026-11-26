@@ -67,7 +67,10 @@ RECENT = [{'uuid': 'u%d' % i, 'ts': NOW - 600 - i * 4000, 'text': t, 'language':
               ('Remind me to call the bank about the card limit.', 'en-IN', 'test'),
               ('Thanks, that works for me.', 'en-IN', 'ptt'),
               ('One more thing, the invoice number is 4471.', 'en-IN', 'ptt')])]
-HOME = {'stats': {'today': 3, 'words_week': 1200, 'total': 40}, 'language': 'en-IN',
+HOME = {'stats': {'today': 3, 'words_week': 1200, 'total': 40, 'dictations_week': 14,
+                  'active_days_30': 12, 'streak_days': 4, 'per_active_day': 3.3,
+                  'words_total': 5400, 'wpm_week': 132, 'wpm_all': 120, 'typing_wpm': 40,
+                  'time_saved_sec': 5520}, 'language': 'en-IN',
         'language_name': 'English (India)', 'ptt_key': 'left_option', 'enabled': True,
         'recent': RECENT, 'alert': None}
 

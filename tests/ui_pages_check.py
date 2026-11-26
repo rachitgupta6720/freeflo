@@ -44,6 +44,8 @@ INDEX_ACTIONS = {
     'get_languages', 'set_languages', 'get_about', 'reveal_logs',
     'copy_diagnostics', 'open_setup', 'check_updates', 'download_update',
     'get_apple_refine', 'set_apple_refine',
+    # help & feedback: report preview + open the prefilled GitHub issue
+    'feedback_preview', 'feedback_submit',
     # handled inside ui/window.py, never reach app.py
     'window_style', 'copy_text',
 }
@@ -54,6 +56,7 @@ INDEX_EVENTS = {
     'turbo_progress', 'vocabulary',
     'languages', 'language_progress', 'about', 'update_status',
     'window_style', 'window_shown', 'apple_refine',
+    'feedback_preview', 'feedback_result',
 }
 OB_ACTIONS = {'ob_get_state', 'ob_get_state_fresh', 'ob_grant_mic',
               'ob_grant_accessibility', 'ob_set_consent', 'ob_test_start',
@@ -272,11 +275,23 @@ check('alias saved -> History, Saved tab',
       acts(len(messages) - 1) == ['get_saved_prompts'])
 push(wv, 'navigate', {'view': 'request'})
 spin(0.1)
-check('alias request -> Settings, Advanced open, feedback focused',
+check('alias request -> Settings, feature request form focused',
       js(wv, "document.getElementById('v-settings').classList.contains('on')") and
-      js(wv, "document.getElementById('advanced').open") is True and
+      not js(wv, "document.getElementById('fbForm').hidden") and
+      text(wv, '#fbTitle') == 'Request a feature' and
+      js(wv, "document.getElementById('fbLogsRow').hidden") is True and
       js(wv, "document.activeElement.id") == 'fbText')
-js(wv, "document.getElementById('advanced').open=false; 1")
+push(wv, 'navigate', {'view': 'report'})
+spin(0.1)
+check('alias report -> Settings, problem form with logs on',
+      js(wv, "document.getElementById('v-settings').classList.contains('on')") and
+      text(wv, '#fbTitle') == 'Report a problem' and
+      not js(wv, "document.getElementById('fbLogsRow').hidden") and
+      js(wv, "document.getElementById('fbLogs').getAttribute('aria-checked')") == 'true' and
+      js(wv, "document.activeElement.id") == 'fbText')
+click(wv, '#fbCancel')
+check('cancel closes the form', js(wv, "document.getElementById('fbForm').hidden") is True and
+      js(wv, "[...document.querySelectorAll('#helpCard .fb-entry')].every(r => !r.hidden)") is True)
 push(wv, 'navigate', {'view': 'settings', 'section': 'language'})
 check('navigate with a section', js(wv, "document.getElementById('v-settings').classList.contains('on')"))
 
@@ -502,11 +517,63 @@ push(wv, 'update_status', {'text': 'Version 1.7.0 is available.', 'available': T
 click(wv, '#updateBtn')
 check('advanced actions', acts(n) == ['reveal_logs', 'copy_diagnostics', 'open_setup', 'check_updates', 'download_update'], acts(n))
 check('update status text', text(wv, '#updateMsg') == 'Version 1.7.0 is available.' and text(wv, '#updateBtn') == 'Download')
+# Help & feedback: three entry points, one form.
+check('help & feedback: three entry points',
+      js(wv, "[...document.querySelectorAll('#helpCard [data-fb]')].map(b=>b.dataset.fb).join('|')") == 'bug|feature|feedback')
 n = len(messages)
-click(wv, '#fbType [data-kind="Bug report"]')
-js(wv, "document.getElementById('fbText').value='It stopped'; document.getElementById('fbSend').click(); 1")
-push(wv, 'feature_ack', {'ok': True})
-check('feedback', since(n) == [{'action': 'feature_request', 'text': 'Bug report: It stopped'}] and text(wv, '#fbMsg') == 'Sent. Thank you!', since(n))
+click(wv, '#helpCard [data-fb="bug"]')
+click(wv, '#fbSend')
+check('problem: empty description is refused', since(n) == [] and text(wv, '#fbMsg') == 'Write a few words first.', since(n))
+js(wv, "document.getElementById('fbText').value='It stopped typing'; document.getElementById('fbContact').value='octocat'; 1")
+click(wv, '#fbPreviewBtn')
+check('preview asks Python for the exact report',
+      since(n) == [{'action': 'feedback_preview', 'kind': 'bug', 'text': 'It stopped typing',
+                    'contact': 'octocat', 'include_logs': True}] and
+      js(wv, "document.getElementById('fbPreviewBtn').getAttribute('aria-expanded')") == 'true', since(n))
+push(wv, 'feedback_preview', {'kind': 'bug', 'text': 'GitHub issue (public)\nTitle: [Bug] It stopped typing'})
+check('preview shows the text', 'Title: [Bug] It stopped typing' in (text(wv, '#fbPreviewText') or ''))
+n = len(messages)
+click(wv, '#fbLogs')
+check('logs switch off refreshes the preview',
+      since(n) == [{'action': 'feedback_preview', 'kind': 'bug', 'text': 'It stopped typing',
+                    'contact': 'octocat', 'include_logs': False}], since(n))
+click(wv, '#fbLogs')
+n = len(messages)
+click(wv, '#fbSend')
+push(wv, 'feedback_result', {'ok': True, 'kind': 'bug', 'zip': '~/Library/Logs/freeflo/reports/freeflo-report-1.zip'})
+check('problem: opens GitHub with logs',
+      since(n) == [{'action': 'feedback_submit', 'kind': 'bug', 'text': 'It stopped typing',
+                    'contact': 'octocat', 'include_logs': True}] and
+      'drag it into the issue' in (text(wv, '#fbMsg') or ''), since(n))
+check('problem: no "send without GitHub"', js(wv, "document.getElementById('fbPrivate').hidden") is True)
+click(wv, '#fbPreviewBtn')
+click(wv, '#fbCancel')
+# Ideas: "Send without GitHub" only while analytics is live in this build.
+push(wv, 'about', {'version': '1.6.0', 'can': ['reveal_logs', 'copy_diagnostics', 'open_setup', 'check_updates', 'send_private']})
+push(wv, 'privacy', {'analytics': True, 'crash': True})
+click(wv, '#helpCard [data-fb="feature"]')
+check('feature: no logs switch, private send offered',
+      js(wv, "document.getElementById('fbLogsRow').hidden") is True and
+      js(wv, "document.getElementById('fbPrivate').hidden") is False)
+n = len(messages)
+js(wv, "document.getElementById('fbText').value='Dark menu icon'; 1")
+click(wv, '#fbSend')
+push(wv, 'feedback_result', {'ok': True, 'kind': 'feature', 'zip': None})
+check('feature: opens GitHub without logs',
+      since(n) == [{'action': 'feedback_submit', 'kind': 'feature', 'text': 'Dark menu icon',
+                    'contact': 'octocat', 'include_logs': False}] and
+      text(wv, '#fbMsg') == 'Opened on GitHub. The text is also on your clipboard.', since(n))
+n = len(messages)
+click(wv, '#fbPrivate')
+push(wv, 'feature_ack', {'ok': True, 'kind': 'feature'})
+check('feature: send without GitHub', since(n) == [{'action': 'feature_request', 'kind': 'feature', 'text': 'Dark menu icon'}] and
+      text(wv, '#fbMsg') == 'Sent. Thank you!', since(n))
+push(wv, 'privacy', {'analytics': False, 'crash': True})
+check('private send hidden when analytics is off', js(wv, "document.getElementById('fbPrivate').hidden") is True)
+click(wv, '#fbCancel')
+click(wv, '#helpCard [data-fb="feedback"]')
+check('feedback form', text(wv, '#fbTitle') == 'Send feedback')
+click(wv, '#fbCancel')
 
 # ---- privacy + backup ----
 n = len(messages)
@@ -520,8 +587,13 @@ click(wv, '#analyticsSwitch'); click(wv, '#crashSwitch'); click(wv, '#saveSwitch
 check('privacy switches', since(n) == [{'action': 'set_privacy', 'analytics': False}, {'action': 'set_privacy', 'crash': True},
                                       {'action': 'set_save_history', 'on': False}], since(n))
 push(wv, 'backup_status', {'configured': False, 'connected': False})
-check('backup not configured: local only', js(wv, "document.getElementById('bDisconnected').hidden && document.getElementById('bConnected').hidden"))
+check('backup not configured: local only, says why', js(wv, "document.getElementById('bDisconnected').hidden && document.getElementById('bConnected').hidden && !document.getElementById('bUnavailable').hidden"))
+push(wv, 'backup_status', {'configured': True, 'connected': True, 'reauth': True, 'enabled': True, 'email': 'a@b.co', 'last_synced': 0, 'syncing': False})
+check('backup expired sign-in: "Sign in again" shown next to the account',
+      js(wv, "!document.getElementById('bDisconnected').hidden && !document.getElementById('bConnected').hidden && document.getElementById('bUnavailable').hidden")
+      and text(wv, '#connectBtn') == 'Sign in again', text(wv, '#connectBtn'))
 push(wv, 'backup_status', {'configured': True, 'connected': False})
+check('backup configured: offers Connect', js(wv, "document.getElementById('bUnavailable').hidden") and text(wv, '#connectBtn') == 'Connect')
 n = len(messages)
 click(wv, '#connectBtn')
 check('backup connect', acts(n) == ['google_connect'] and text(wv, '#connectBtn') == 'Connecting…')
@@ -572,7 +644,10 @@ check('accent from the window, fill readable with white text', a == '#989898' an
 # ---- home ----
 push(wv, 'navigate', {'view': 'home'})
 recent = [{'uuid': 'u%d' % i, 'ts': int(time.time()) - i * 60, 'text': 'entry %d <i>x</i>' % i, 'language': 'en-IN', 'mode': 'ptt'} for i in range(7)]
-HOME = {'stats': {'today': 3, 'words_week': 1200, 'total': 40}, 'language': 'en-IN', 'language_name': 'English (India)',
+HOME = {'stats': {'today': 3, 'words_week': 1200, 'total': 40, 'dictations_week': 14, 'active_days_30': 12,
+                  'streak_days': 4, 'per_active_day': 3.3, 'words_total': 5400, 'wpm_week': 132, 'wpm_all': 120,
+                  'typing_wpm': 40, 'time_saved_sec': 5520},
+        'language': 'en-IN', 'language_name': 'English (India)',
         'ptt_key': 'left_option', 'enabled': True, 'recent': recent, 'alert': None}
 push(wv, 'shortcuts', base)
 push(wv, 'home', HOME)
@@ -583,6 +658,22 @@ check('at most 5 recent rows, each with a copy button, text as text',
       js(wv, "document.querySelectorAll('#recent .item .copy').length") == 5 and
       js(wv, "document.querySelectorAll('#recent i').length") == 0 and
       visible(wv, '#showAll') and text(wv, '#recentAside') == '3 today')
+check('usage tiles: days, week, speed, time saved',
+      visible(wv, '#homeStats') and
+      text(wv, '#statDays .stat-value') == '12 of 30' and text(wv, '#statDays .stat-sub') == '4-day streak' and
+      text(wv, '#statWeek .stat-value') == '14' and text(wv, '#statWeek .stat-sub') == 'dictations · 1,200 words' and
+      text(wv, '#statSpeed .stat-value') == '132 wpm' and text(wv, '#statSpeed .stat-sub') == '~3x faster than typing' and
+      text(wv, '#statSaved .stat-value') == '1 h 32 min',
+      text(wv, '#homeStats'))
+push(wv, 'home', dict(HOME, stats=dict(HOME['stats'], wpm_week=None, wpm_all=None, streak_days=1, time_saved_sec=20)))
+check('usage tiles: no speed yet shows a friendly placeholder',
+      text(wv, '#statSpeed .stat-value') == '—' and
+      text(wv, '#statSpeed .stat-sub') == 'Shows after a few more dictations' and
+      text(wv, '#statDays .stat-sub') == 'in the last 30 days' and
+      text(wv, '#statSaved .stat-value') == 'Under 1 min', text(wv, '#statSpeed'))
+push(wv, 'home', dict(HOME, stats={}))
+check('usage tiles hidden before the first dictation', not visible(wv, '#homeStats'))
+push(wv, 'home', HOME)
 n = len(messages)
 click(wv, '#recent .item .copy')
 check('copy sends copy_text', since(n) == [{'action': 'copy_text', 'text': 'entry 0 <i>x</i>'}], since(n))

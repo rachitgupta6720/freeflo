@@ -14,6 +14,7 @@ already reached the backup.
 """
 import os
 import json
+import datetime
 import time
 import uuid as _uuidlib
 import sqlite3
@@ -25,6 +26,13 @@ _NEW_COLUMNS = {
     'updated_at': 'ALTER TABLE history ADD COLUMN updated_at REAL',
     'deleted_at': 'ALTER TABLE history ADD COLUMN deleted_at REAL',
     'synced_at':  'ALTER TABLE history ADD COLUMN synced_at REAL',
+    # Word counts, cached so the Home numbers are SQL sums instead of a split
+    # of every transcript on each refresh. `words` counts the stored text;
+    # `spoken_words` counts what was said before any refine rewrote it (NULL
+    # when nothing did, or for rows from a backup), and is what speaking speed
+    # uses. Both are local only -- never part of the backup.
+    'words':        'ALTER TABLE history ADD COLUMN words INTEGER',
+    'spoken_words': 'ALTER TABLE history ADD COLUMN spoken_words INTEGER',
 }
 
 
@@ -67,16 +75,19 @@ def _migrate_schema(conn):
     conn.commit()
 
 
-def add(text, language=None, mode=None, duration=None):
+def add(text, language=None, mode=None, duration=None, spoken_words=None):
+    """Store one dictation. ``spoken_words`` is the word count of the
+    transcript before a refine rewrote it (None when it was not rewritten)."""
     if not text:
         return
     conn = _connect()
     try:
         now = time.time()
         conn.execute(
-            "INSERT INTO history (uuid, ts, text, language, mode, duration, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (str(_uuidlib.uuid4()), now, text, language, mode, duration, now),
+            "INSERT INTO history (uuid, ts, text, language, mode, duration, updated_at, "
+            "words, spoken_words) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (str(_uuidlib.uuid4()), now, text, language, mode, duration, now,
+             _words(text), spoken_words),
         )
         conn.commit()
     finally:
@@ -158,29 +169,131 @@ def restore_from_snapshot_if_empty():
     return len(entries)
 
 
-def stats():
-    """Lightweight counts for the Home dashboard: entries today (since local
-    midnight), total entries, and words dictated in the last 7 days."""
+TYPING_WPM = 40          # an average typist, for "time saved"
+_MIN_SPEED_CLIP = 1.0    # seconds: shorter recordings are ignored for speed
+_MIN_SPEED_AUDIO = 30.0  # seconds of speech needed before a speed is shown
+
+
+def _local_midnight(t):
+    lt = time.localtime(t)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def _day_key(t):
+    return time.strftime('%Y-%m-%d', time.localtime(t))
+
+
+def _shift_day(key, days):
+    d = datetime.date(*map(int, key.split('-'))) + datetime.timedelta(days=days)
+    return d.isoformat()
+
+
+def _words(text):
+    return len((text or '').split())
+
+
+def _fill_word_counts(conn):
+    """Count words for rows stored without a count (rows from before the
+    column existed, or merged from a backup). Usually touches nothing."""
+    rows = conn.execute("SELECT id, text FROM history WHERE words IS NULL").fetchall()
+    if rows:
+        conn.executemany("UPDATE history SET words = ? WHERE id = ?",
+                         [(_words(t), i) for i, t in rows])
+        conn.commit()
+
+
+def _wpm(words, seconds):
+    if seconds < _MIN_SPEED_AUDIO or words <= 0:
+        return None
+    return int(round(words / (seconds / 60.0)))
+
+
+def stats(now=None):
+    """Counts for the Home dashboard. Soft-deleted rows never count, and
+    "today" / days are local-time calendar days.
+
+    total, today, words_week   entries, entries since local midnight, words
+                               in the last 7 days (rolling)
+    dictations_week            entries in the last 7 days (rolling)
+    active_days_30             distinct days with a dictation among today and
+                               the 29 days before it
+    streak_days                consecutive days with a dictation, ending
+                               today (or yesterday, if nothing yet today)
+    per_active_day             dictations per active day over those 30 days
+                               (None if none)
+    words_total                words dictated, all time
+    wpm_week, wpm_all          speaking speed = words said (before any refine)
+                               / minutes recorded, over entries with a
+                               recording >= 1 s; None until there are 30 s of
+                               such recordings
+    time_saved_sec             time typing the words said at TYPING_WPM would
+                               take, minus the time spent saying them (>= 0);
+                               only entries with a recorded duration count
+    """
+    now = time.time() if now is None else now
+    midnight = _local_midnight(now)
+    week_ago = now - 7 * 86400
+    today_key = _day_key(now)
+    first_key = _shift_day(today_key, -29)
     conn = _connect()
     try:
-        now = time.time()
-        lt = time.localtime(now)
-        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
-        total = conn.execute(
-            "SELECT COUNT(*) FROM history WHERE deleted_at IS NULL"
-        ).fetchone()[0]
-        today = conn.execute(
-            "SELECT COUNT(*) FROM history WHERE deleted_at IS NULL AND ts >= ?",
-            (midnight,),
-        ).fetchone()[0]
-        week_rows = conn.execute(
-            "SELECT text FROM history WHERE deleted_at IS NULL AND ts >= ?",
-            (now - 7 * 86400,),
+        _fill_word_counts(conn)
+        # Words said, for speed: the pre-refine count when there is one.
+        spoken = "COALESCE(spoken_words, words, 0)"
+        (total, today, dictations_week, words_total, words_week,
+         timed_words, timed_sec, sp_w_all, sp_s_all, sp_w_week, sp_s_week) = conn.execute(
+            "SELECT COUNT(*), "
+            "COALESCE(SUM(ts >= :midnight), 0), COALESCE(SUM(ts >= :week), 0), "
+            "COALESCE(SUM(words), 0), "
+            "COALESCE(SUM(CASE WHEN ts >= :week THEN words END), 0), "
+            f"COALESCE(SUM(CASE WHEN duration > 0 THEN {spoken} END), 0), "
+            "COALESCE(SUM(CASE WHEN duration > 0 THEN duration END), 0), "
+            f"COALESCE(SUM(CASE WHEN duration >= :clip THEN {spoken} END), 0), "
+            "COALESCE(SUM(CASE WHEN duration >= :clip THEN duration END), 0), "
+            f"COALESCE(SUM(CASE WHEN duration >= :clip AND ts >= :week THEN {spoken} END), 0), "
+            "COALESCE(SUM(CASE WHEN duration >= :clip AND ts >= :week THEN duration END), 0) "
+            "FROM history WHERE deleted_at IS NULL",
+            {'midnight': midnight, 'week': week_ago, 'clip': _MIN_SPEED_CLIP},
+        ).fetchone()
+        # One row per local day with any dictation, newest first.
+        days = conn.execute(
+            "SELECT date(ts, 'unixepoch', 'localtime') AS d, COUNT(*) "
+            "FROM history WHERE deleted_at IS NULL AND ts <= ? "
+            "GROUP BY d ORDER BY d DESC",
+            (now,),
         ).fetchall()
-        words_week = sum(len((r[0] or '').split()) for r in week_rows)
     finally:
         conn.close()
-    return {'total': total, 'today': today, 'words_week': words_week}
+
+    day_counts = dict(days)
+    recent_days = [(d, c) for d, c in days if d >= first_key]
+    active_days_30 = len(recent_days)
+    dictations_30 = sum(c for _, c in recent_days)
+
+    streak = 0
+    day = today_key if today_key in day_counts else _shift_day(today_key, -1)
+    while day in day_counts:
+        streak += 1
+        day = _shift_day(day, -1)
+
+    # Time saved only over entries whose speaking time is known: a word with
+    # no recorded duration would otherwise count as all typing time saved.
+    typing_sec = timed_words * 60.0 / TYPING_WPM
+    return {
+        'total': total,
+        'today': today,
+        'words_week': words_week,
+        'dictations_week': dictations_week,
+        'active_days_30': active_days_30,
+        'streak_days': streak,
+        'per_active_day': (round(dictations_30 / active_days_30, 1)
+                           if active_days_30 else None),
+        'words_total': words_total,
+        'wpm_week': _wpm(sp_w_week, sp_s_week),
+        'wpm_all': _wpm(sp_w_all, sp_s_all),
+        'typing_wpm': TYPING_WPM,
+        'time_saved_sec': int(max(0.0, typing_sec - timed_sec)),
+    }
 
 
 def clear():
@@ -261,18 +374,20 @@ def upsert_from_remote(entry):
         if row is None:
             conn.execute(
                 "INSERT INTO history (uuid, ts, text, language, mode, duration, "
-                "updated_at, deleted_at, synced_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "updated_at, deleted_at, synced_at, words) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (entry['uuid'], entry['ts'], entry['text'], entry.get('language'),
                  entry.get('mode'), entry.get('duration'), entry['updated_at'],
-                 entry.get('deleted_at'), entry['updated_at']),
+                 entry.get('deleted_at'), entry['updated_at'], _words(entry['text'])),
             )
         elif entry['updated_at'] > (row[0] or 0):
             conn.execute(
                 "UPDATE history SET text = ?, language = ?, mode = ?, duration = ?, "
-                "updated_at = ?, deleted_at = ?, synced_at = ? WHERE uuid = ?",
+                "updated_at = ?, deleted_at = ?, synced_at = ?, words = ?, "
+                "spoken_words = CASE WHEN text = ? THEN spoken_words END "
+                "WHERE uuid = ?",
                 (entry['text'], entry.get('language'), entry.get('mode'),
                  entry.get('duration'), entry['updated_at'], entry.get('deleted_at'),
-                 entry['updated_at'], entry['uuid']),
+                 entry['updated_at'], _words(entry['text']), entry['text'], entry['uuid']),
             )
         conn.commit()
     finally:

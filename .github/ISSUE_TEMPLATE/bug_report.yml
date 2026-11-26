@@ -1,0 +1,47 @@
+name: Report a problem
+description: Something in freeflo is not working as expected.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping make freeflo better.
+        The quickest way to file this is from the app: **Settings → Help & feedback → Report a problem**.
+        It fills in your Mac and freeflo details and saves a report file (scrubbed logs), shown in Finder, that you can drag into “What happened?” below.
+        Never paste anything you dictated — we do not need it.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Hold Left Option
+        2. Speak for a few seconds
+        3. ...
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: freeflo version, macOS version and chip (Apple menu → About This Mac).
+      placeholder: |
+        - freeflo: 1.x.y
+        - macOS: 15.x
+        - Chip: Apple M2
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Recent log lines (the app fills these in). Or use the menu bar icon → Troubleshooting → Copy Diagnostics and paste.
+      render: text
+  - type: input
+    id: contact
+    attributes:
+      label: How can we reach you? (optional)
+      description: This issue is public.

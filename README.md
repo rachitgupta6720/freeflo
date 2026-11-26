@@ -142,8 +142,18 @@ export FREEFLO_GOOGLE_CLIENT_ID="your-client-id.apps.googleusercontent.com"
 export FREEFLO_GOOGLE_CLIENT_SECRET="your-client-secret"
 ```
 
-Without these set, the Backup tab shows "Google Backup isn't available in
-this build" and everything else works exactly as before.
+Without these set, the Backup section shows that Google Drive is not
+available in this version, and everything else works exactly as before.
+
+Publish the project's OAuth consent screen ("Publishing status: In
+production"). While it is in **Testing**, Google expires every sign-in after
+7 days and backup stops until the user signs in again.
+
+**Building the .app:** `python setup.py py2app` refuses to build without the
+client (a `google_client.json` next to `setup.py`, the two env vars above, or
+— in a git worktree — the main checkout's `google_client.json`), because an
+app shipped without it can never back up. Set `FREEFLO_ALLOW_NO_BACKUP=1` to
+build without Google Backup on purpose.
 
 ## Building a standalone .app (optional)
 

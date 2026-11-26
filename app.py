@@ -13,6 +13,7 @@ import config as cfg
 from engine import speech, injector, locales
 from engine.vocabulary import Vocabulary, VocabularyError
 from engine import history, saved, gauth, backup, logs, updater, telemetry
+from engine import feedback
 from engine import refiner, model_manager, apple_refiner
 from engine import setup_state
 from hotkey import HotkeyListener
@@ -367,6 +368,7 @@ class FreefloApp(rumps.App):
         self._help_menu = rumps.MenuItem('Troubleshooting')
         self._help_menu.add(rumps.MenuItem('Reveal Logs', callback=self._reveal_logs))
         self._help_menu.add(rumps.MenuItem('Copy Diagnostics', callback=self._copy_diagnostics))
+        self._help_menu.add(rumps.MenuItem('Report a Problem…', callback=self._report_problem))
         self._help_menu.add(rumps.MenuItem('Restart Speech Engine',
                                            callback=self._restart_speech))
 
@@ -414,7 +416,9 @@ class FreefloApp(rumps.App):
         self._layout_tick = 0         # keyboard-layout safety net (_poll_state)
 
         # A dead Google sign-in survives restarts, so the way back in must too.
-        if settings.get('backup_auth_expired'):
+        # (Not in a build without the Google client: signing in cannot work
+        # there, so offering it would be a dead end.)
+        if settings.get('backup_auth_expired') and gauth.is_configured():
             self.menu.add(self._reconnect_item)
 
         # Bring the helper up now (it reports permissions + languages, and the
@@ -434,7 +438,10 @@ class FreefloApp(rumps.App):
             return
 
         # Catch up on any backup that happened on another Mac since we last ran.
-        self._maybe_sync_backup()
+        # launch=True: even a sign-in marked expired gets ONE attempt per
+        # launch, so a fixed build (or a Google-side fix) heals by itself
+        # without a retry loop.
+        self._maybe_sync_backup(launch=True)
 
         # Turbo was left on: bring its local model server back up.
         if settings.get('turbo_enabled'):
@@ -1095,6 +1102,10 @@ class FreefloApp(rumps.App):
             self._set_theme(body)
         elif action == 'feature_request':
             self._handle_feature_request(body)
+        elif action == 'feedback_preview':
+            self._feedback_preview(body)
+        elif action == 'feedback_submit':
+            self._feedback_submit(body)
         elif action == 'get_about':
             self._send_about()
         elif action == 'reveal_logs':
@@ -1404,14 +1415,15 @@ class FreefloApp(rumps.App):
 
     def _send_backup_status(self, extra=None):
         settings = cfg.load()
+        configured = gauth.is_configured()
         payload = {
-            'configured': gauth.is_configured(),
+            'configured': configured,
             'connected': self._backup_connected(settings),
             'enabled': settings.get('backup_enabled', False),
             'email': settings.get('backup_account_email'),
             'last_synced': settings.get('backup_last_synced'),
             'syncing': self._backup_lock.locked(),
-            'reauth': bool(settings.get('backup_auth_expired')),
+            'reauth': configured and bool(settings.get('backup_auth_expired')),
         }
         if extra:
             payload.update(extra)
@@ -1460,7 +1472,7 @@ class FreefloApp(rumps.App):
         self._hide_reconnect_dirty = True
         self._send_backup_status()
 
-    def _maybe_sync_backup(self, manual=False):
+    def _maybe_sync_backup(self, manual=False, launch=False):
         """Kick off a sync in the background if backup is on and connected.
         `manual` only affects whether we report back "not connected" — the
         automatic post-dictation trigger should stay silent."""
@@ -1469,13 +1481,19 @@ class FreefloApp(rumps.App):
             if manual:
                 self._send_backup_status({'error': 'Connect Google Backup first.'})
             return
+        # A build without the Google client can never refresh a sign-in
+        # (Google answers "Could not determine client ID"), so don't try: no
+        # network call, no log line every few minutes, no false "expired".
+        if not gauth.is_configured():
+            if manual:
+                self._send_backup_status()
+            return
         # A dead refresh token can't be retried around, so automatic triggers
-        # stand down until the user reconnects. An explicit "Sync now" always
-        # gets one more attempt — this flag must never become a dead end.
-        if settings.get('backup_auth_expired'):
-            if not manual:
-                return
-            self._clear_backup_auth_expired()
+        # stand down until the user reconnects. An explicit "Back up now" and
+        # each launch still get one attempt — this flag must never become a
+        # dead end. It is cleared only by a sync that works or a new sign-in.
+        if settings.get('backup_auth_expired') and not (manual or launch):
+            return
         if not self._backup_lock.acquire(blocking=False):
             # A sync is already running; ask it to run once more when it
             # finishes so a dictation that landed mid-sync isn't left behind.
@@ -1486,9 +1504,13 @@ class FreefloApp(rumps.App):
 
     def _sync_backup_worker(self):
         self._send_backup_status()  # reflects syncing=True
+        token = None
         try:
             result = None
             while True:
+                # The token this attempt uses, so a failure can tell whether
+                # a sign-in replaced it meanwhile (see below).
+                token = gauth.stored_refresh_token()
                 result = backup.sync()
                 try:
                     backup.sync_saved()
@@ -1499,24 +1521,46 @@ class FreefloApp(rumps.App):
                 self._backup_pending = False
         except Exception as e:
             self._backup_lock.release()
-            if isinstance(e, backup.NotConnected):
-                # The settings name an account but the Keychain has no token
-                # (removed by hand, or another Mac's settings restored).
-                # Retrying cannot help; say so once.
-                log.warning('Backup sync skipped: no Google sign-in stored')
-                self._send_backup_status({'error': str(e)})
+            if isinstance(e, gauth.NotConfigured):
+                # Only reachable if the client vanished mid-run; never retried.
+                log.warning('Backup sync skipped: this build has no Google client')
+                self._send_backup_status()
                 return
-            if gauth.is_auth_expired(e):
-                # Terminal: the refresh token is revoked or expired. Retrying
-                # every 2 minutes forever (which it used to do, for 22 hours
-                # straight) can't fix it — surface it and stand down.
-                log.warning('Google Backup needs reconnecting: %s', e)
+            if isinstance(e, backup.NotConnected) or gauth.is_auth_expired(e):
+                current = gauth.stored_refresh_token()
+                if current is not None and current != token:
+                    # A sign-in finished while this attempt was failing with
+                    # the old token: the failure says nothing about the new
+                    # one. Don't delete it or flag it expired; sync with it.
+                    log.info('Google sign-in changed during a failed sync; trying again')
+                    self._send_backup_status()
+                    self._maybe_sync_backup(launch=True)
+                    return
+                # Terminal: the refresh token is revoked or expired (or gone
+                # from the Keychain). Retrying every 2 minutes forever (which
+                # it used to do, for 22 hours straight) can't fix it — surface
+                # it once and stand down until the user signs in again.
+                if isinstance(e, backup.NotConnected):
+                    log.warning('Backup sync skipped: no Google sign-in stored')
+                else:
+                    log.warning('Google Backup needs reconnecting: %s', e)
+                if gauth.token_is_dead(e):
+                    # The token can never work again: drop it from the
+                    # Keychain rather than keep presenting it to Google.
+                    try:
+                        gauth.disconnect(only_if=token)
+                    except Exception:
+                        log.warning('Could not remove the expired Google token',
+                                    exc_info=True)
                 settings = cfg.load()
-                settings['backup_auth_expired'] = True
-                cfg.save(settings)
-                self._reauth_dirty = True   # main thread shows menu + notification
+                already = bool(settings.get('backup_auth_expired'))
+                if not already:
+                    settings['backup_auth_expired'] = True
+                    cfg.save(settings)
+                    # main thread shows the menu item + one notification
+                    self._reauth_dirty = True
                 self._send_backup_status(
-                    {'error': 'Google sign-in expired — reconnect to resume backup.',
+                    {'error': 'Your Google sign-in expired. Sign in again to keep backing up.',
                      'reauth': True})
                 return
             log.warning('Backup sync failed: %s', e)
@@ -1525,21 +1569,19 @@ class FreefloApp(rumps.App):
             return
         settings = cfg.load()
         settings['backup_last_synced'] = result['synced_at']
+        if settings.get('backup_auth_expired'):
+            # The sign-in works again (e.g. a fixed build): drop the warning.
+            settings['backup_auth_expired'] = False
+            self._hide_reconnect_dirty = True
         cfg.save(settings)
         self._backup_retry_delay = _BACKUP_RETRY_MIN   # recovered — reset backoff
         self._backup_lock.release()
         self._send_backup_status()
 
-    def _clear_backup_auth_expired(self):
-        settings = cfg.load()
-        if settings.get('backup_auth_expired'):
-            settings['backup_auth_expired'] = False
-            cfg.save(settings)
-        self._backup_retry_delay = _BACKUP_RETRY_MIN
-
     def _reconnect_google(self, _):
-        """Menu item shown when the stored Google credentials died."""
-        self._clear_backup_auth_expired()
+        """Menu item shown when the stored Google credentials died. The
+        expired flag stays until the new sign-in succeeds (_connect_google),
+        so an abandoned sign-in leaves the way back in on screen."""
         threading.Thread(target=self._connect_google, daemon=True).start()
 
     def _schedule_backup_retry(self):
@@ -1848,13 +1890,19 @@ class FreefloApp(rumps.App):
         if not text:
             self._push_ui('feature_ack', {'ok': False})
             return
+        try:
+            kind = feedback.normalize_kind(body.get('kind') or 'feature')
+        except Exception:
+            kind = 'feature'
         settings = cfg.load()
-        log.info('Feature request submitted (%d chars)', len(text))
-        telemetry.capture('feature_requested', {
-            'text': text[:1000],
-            'role': settings.get('profile_role'),
-        })
-        self._push_ui('feature_ack', {'ok': True})
+        log.info('Feedback sent without GitHub (%s, %d chars)', kind, len(text))
+        props = {'kind': kind, 'length': len(text), 'role': settings.get('profile_role')}
+        if kind != 'bug':
+            # Ideas and feedback keep their text (as before); a problem
+            # report sends only its length -- its details go via GitHub.
+            props['text'] = text[:1000]
+        telemetry.capture('feature_requested', props)
+        self._push_ui('feature_ack', {'ok': True, 'kind': kind})
 
     def _restart_app(self, _):
         """Last resort, offered only when macOS keeps refusing the hotkey tap
@@ -1958,10 +2006,15 @@ class FreefloApp(rumps.App):
             self._push_update_status(self._update_status or '', busy=False)
 
     def _send_about(self):
-        self._push_ui('about', {
-            'version': cfg.get_version(),
-            'can': ['reveal_logs', 'copy_diagnostics', 'open_setup', 'check_updates'],
-        })
+        can = ['reveal_logs', 'copy_diagnostics', 'open_setup', 'check_updates']
+        try:
+            # "Send without GitHub" only works while usage analytics is on
+            # and wired up in this build; otherwise the button is hidden.
+            if telemetry._analytics_live():
+                can.append('send_private')
+        except Exception:
+            pass
+        self._push_ui('about', {'version': cfg.get_version(), 'can': can})
         if self._updating:
             self._push_update_status('Downloading the update…', busy=True)
         elif self._pending_update:
@@ -2085,30 +2138,206 @@ class FreefloApp(rumps.App):
     def _reveal_logs(self, _):
         subprocess.run(['open', logs.log_dir()], capture_output=True)
 
+    def _diagnostic_lines(self):
+        """Speech engine / setup lines for diagnostics (metadata only)."""
+        eng = self._engine.diagnostics()
+        st = eng.get('status') or {}
+        extra = [
+            f'engine  : {eng.get("state")} {eng.get("detail") or ""}'.rstrip(),
+            f'helper v: {eng.get("helper_version")} '
+            f'(spawns {eng.get("spawns")}, restarts {eng.get("restarts")})',
+            f'mic     : {st.get("mic")} / input '
+            f'{"present" if st.get("input_device") else "none"}',
+            f'language: {" + ".join(self._languages)} '
+            f'({len(st.get("installed") or ())} installed, '
+            f'up to {locales.max_languages(st)} at once)',
+            self._setup.summary(),
+        ]
+        if eng.get('last_failure'):
+            extra.append(f'last err: {eng["last_failure"][0]}')
+        return extra
+
     def _copy_diagnostics(self, _):
         try:
-            eng = self._engine.diagnostics()
-            st = eng.get('status') or {}
-            extra = [
-                f'engine  : {eng.get("state")} {eng.get("detail") or ""}'.rstrip(),
-                f'helper v: {eng.get("helper_version")} '
-                f'(spawns {eng.get("spawns")}, restarts {eng.get("restarts")})',
-                f'mic     : {st.get("mic")} / input '
-                f'{"present" if st.get("input_device") else "none"}',
-                f'language: {" + ".join(self._languages)} '
-                f'({len(st.get("installed") or ())} installed, '
-                f'up to {locales.max_languages(st)} at once)',
-                self._setup.summary(),
-            ]
-            if eng.get('last_failure'):
-                extra.append(f'last err: {eng["last_failure"][0]}')
-            subprocess.run(['pbcopy'],
-                           input=logs.diagnostics(extra=extra).encode('utf-8'),
-                           capture_output=True)
+            blob = feedback.scrub(logs.diagnostics(extra=self._diagnostic_lines()))
+            self._copy_to_clipboard(blob)
             rumps.notification('freeflo', 'Diagnostics copied',
                                'Paste it into your bug report.')
         except Exception as e:
             log.warning('Copy diagnostics failed: %s', e)
+
+    # ------------------------------------------------------------------
+    # Help & feedback: report a problem / request a feature / feedback.
+    # Free by design (no server of ours): a scrubbed report is shown to the
+    # person, then saved as a zip, put on the clipboard and opened as a
+    # prefilled GitHub issue -- only when they press the button. Never
+    # includes dictated text, audio, vocabulary words or account details.
+    # ------------------------------------------------------------------
+
+    def _report_problem(self, _=None):
+        self._open_window(view='settings', section='report')
+
+    @staticmethod
+    def _copy_to_clipboard(text):
+        subprocess.run(['pbcopy'], input=str(text).encode('utf-8'), capture_output=True)
+
+    @staticmethod
+    def _reveal_in_finder(path):
+        subprocess.run(['open', '-R', path], capture_output=True)
+
+    def _feedback_settings_rows(self):
+        """A conservative settings summary: switches and choices only -- no
+        words, no prompts, no account, no keys."""
+        s = cfg.load()
+        try:
+            n_words = len(self._vocab)
+        except Exception:
+            n_words = '?'
+        try:
+            n_reps = len(self._vocab.replacements())
+        except Exception:
+            n_reps = '?'
+
+        def onoff(v):
+            return 'on' if v else 'off'
+        return [
+            ('Languages', ' + '.join(self._languages) or 'unknown'),
+            ('Hold-to-talk key', s.get('ptt_key')),
+            ('Toggle key', s.get('toggle_key')),
+            ('Dictation', onoff(self._enabled)),
+            ('Sounds', onoff(s.get('sound_enabled'))),
+            ('Live preview', onoff(s.get('live_text'))),
+            ('Keep history', onoff(s.get('save_history', True))),
+            ('Google Drive backup', '%s (%s)' % (
+                onoff(s.get('backup_enabled')),
+                'signed in' if s.get('backup_account_email') else 'not signed in')),
+            ('Turbo', '%s (%s)' % (onoff(s.get('turbo_enabled')), s.get('turbo_style'))),
+            ('Apple Intelligence', '%s (%s)' % (onoff(s.get('apple_refine_enabled')),
+                                                s.get('apple_refine_style') or 'structured')),
+            ('Theme', s.get('theme')),
+            ('Usage analytics', onoff(s.get('analytics_enabled'))),
+            ('Crash reports', onoff(s.get('crash_enabled'))),
+            ('Vocabulary', '%s words, %s replacements (not included)' % (n_words, n_reps)),
+            ('Setup', self._setup.summary()),
+        ]
+
+    def _feedback_inputs(self, body):
+        """The app-state half of a report, gathered on the main thread (it
+        is quick): kind, text, switches, settings rows, diagnostics."""
+        def get(key, default=None):
+            try:
+                return body.get(key, default)
+            except Exception:
+                return default
+        kind = feedback.normalize_kind(get('kind'))
+        include_logs = self._body_flag(body, 'include_logs', True)
+        try:
+            eng = self._engine.diagnostics()
+            helper_version = eng.get('helper_version')
+        except Exception:
+            helper_version = None
+        diag = ''
+        if include_logs and kind == 'bug':
+            try:
+                diag = '\n'.join(str(x) for x in self._diagnostic_lines())
+            except Exception:
+                log.exception('Could not gather diagnostics for a report')
+        return {
+            'kind': kind, 'text': str(get('text') or ''),
+            'contact': str(get('contact') or ''), 'include_logs': include_logs,
+            'helper_version': helper_version, 'diagnostics': diag,
+            'settings_rows': self._feedback_settings_rows(),
+        }
+
+    @staticmethod
+    def _feedback_build(inputs):
+        """The slow half (sysctl, reading and scrubbing the logs): runs on
+        a worker thread."""
+        log_dir = logs.log_dir()
+        return feedback.build_report(
+            inputs['kind'], inputs['text'], contact=inputs['contact'],
+            include_logs=inputs['include_logs'],
+            environment_rows=feedback.environment(cfg.get_version(),
+                                                  inputs['helper_version']),
+            settings_rows=inputs['settings_rows'],
+            diagnostics=inputs['diagnostics'],
+            log_paths={'freeflo.log': os.path.join(log_dir, 'freeflo.log'),
+                       'faults.log': os.path.join(log_dir, 'faults.log')})
+
+    def _feedback_report(self, body):
+        return self._feedback_build(self._feedback_inputs(body))
+
+    @staticmethod
+    def _in_background(fn, *args):
+        """Run ``fn(*args)`` on a daemon thread (tests run it inline)."""
+        threading.Thread(target=fn, args=args, name='feedback', daemon=True).start()
+
+    def _feedback_preview(self, body):
+        """Asked for again as the person types (debounced in the UI): each
+        request is numbered and only the newest one's answer is shown."""
+        self._feedback_preview_seq = getattr(self, '_feedback_preview_seq', 0) + 1
+        seq = self._feedback_preview_seq
+        try:
+            inputs = self._feedback_inputs(body)
+        except Exception:
+            log.exception('Could not build the report preview')
+            self._push_ui('feedback_preview', {'kind': None, 'text': ''})
+            return
+        self._in_background(self._feedback_preview_worker, inputs, seq)
+
+    def _feedback_preview_worker(self, inputs, seq):
+        try:
+            report = self._feedback_build(inputs)
+            zip_name = feedback.zip_name_for() if report['with_logs'] else None
+            payload = {'kind': report['kind'],
+                       'text': feedback.preview_text(report, zip_name)}
+        except Exception:
+            log.exception('Could not build the report preview')
+            payload = {'kind': None, 'text': ''}
+        if seq == getattr(self, '_feedback_preview_seq', seq):
+            self._push_ui('feedback_preview', payload)
+
+    def _feedback_submit(self, body):
+        """Save the zip (problems with logs), put the issue body on the
+        clipboard and open the prefilled GitHub issue -- all off the main
+        thread, which a slow disk or a sysctl must never freeze."""
+        try:
+            inputs = self._feedback_inputs(body)
+        except Exception:
+            log.exception('Could not prepare the report')
+            self._push_ui('feedback_result', {'ok': False, 'error': 'failed'})
+            return
+        self._in_background(self._feedback_submit_worker, inputs)
+
+    def _feedback_submit_worker(self, inputs):
+        try:
+            report = self._feedback_build(inputs)
+            if not report['description']:
+                self._push_ui('feedback_result', {'ok': False, 'error': 'empty'})
+                return
+            zip_path = None
+            if report['with_logs']:
+                try:
+                    zip_path = feedback.write_zip(report)
+                except Exception:
+                    log.exception('Could not save the report file')
+            zip_name = os.path.basename(zip_path) if zip_path else None
+            zip_dir = feedback.scrub(os.path.dirname(zip_path)) if zip_path else None
+            url, _ = feedback.issue_link(report, zip_name, zip_dir=zip_dir)
+            self._copy_to_clipboard(feedback.full_body(report, zip_name, zip_dir=zip_dir))
+            self._open_url(url)
+            if zip_path:
+                self._reveal_in_finder(zip_path)
+            log.info('Feedback (%s) opened on GitHub: %d chars, logs %s, url %d chars',
+                     report['kind'], len(report['description']),
+                     'saved' if zip_path else 'not included', len(url))
+            self._push_ui('feedback_result', {
+                'ok': True, 'kind': report['kind'],
+                'zip': feedback.scrub(zip_path) if zip_path else None,
+                'zip_error': bool(report['with_logs'] and not zip_path)})
+        except Exception:
+            log.exception('Could not prepare the report')
+            self._push_ui('feedback_result', {'ok': False, 'error': 'failed'})
 
     # ------------------------------------------------------------------
     # Languages — the list comes from the speech helper at runtime. Up to
@@ -3163,12 +3392,15 @@ class FreefloApp(rumps.App):
             return (note, 'error' if flagged else 'info', 2.2)
 
         settings = cfg.load()
+        said = text
         if settings.get('apple_refine_enabled'):
             # Apple's on-device model: structure what was said. Falls back to
             # the transcript unchanged on any problem (see apple_refiner).
             text = apple_refiner.refine(text, settings.get('apple_refine_style', 'structured'))
         elif settings.get('turbo_enabled') and refiner.is_ready():
             text = refiner.refine(text, settings.get('turbo_style', 'natural'))
+        # Speaking speed counts what was said, not what a refine wrote.
+        spoken_words = len(said.split()) if text != said else None
 
         notice = None
         if not self._enabled:
@@ -3205,10 +3437,10 @@ class FreefloApp(rumps.App):
                 log.error('Could not paste or copy the transcript (%s)', res.reason)
                 self._set_status('Couldn’t paste — saved to History')
                 notice = ('Couldn’t paste — saved to History', 'error', 3.0)
-        self._log_history(text, mode, duration, language)
+        self._log_history(text, mode, duration, language, spoken_words=spoken_words)
         return notice
 
-    def _log_history(self, text, mode, duration, locale=None):
+    def _log_history(self, text, mode, duration, locale=None, spoken_words=None):
         """Record a transcription to the local DB, honoring the save toggle.
         Guarded so a DB problem can never break dictation."""
         if not text:
@@ -3218,7 +3450,7 @@ class FreefloApp(rumps.App):
             if not settings.get('save_history', True):
                 return
             history.add(text, language=locale or settings.get('language'),
-                        mode=mode, duration=duration)
+                        mode=mode, duration=duration, spoken_words=spoken_words)
         except Exception:
             log.exception('Failed to log transcription to history')
         self._write_snapshot_async()   # local safety net, every utterance

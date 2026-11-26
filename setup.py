@@ -54,13 +54,84 @@ DATA_FILES = [
     ('ui', ['ui/index.html', 'ui/onboarding.html']),
 ]
 
-# Bundle the Google OAuth client into Contents/Resources when it exists at
-# build time, so the packaged .app can offer backup without a shell env var
-# (a double-clicked app has none). scripts/release.sh writes this from the
-# FREEFLO_GOOGLE_* env vars before building; it's .gitignored. Without it, the
-# build still succeeds and the Backup tab simply shows "not available".
-if os.path.exists('google_client.json'):
-    DATA_FILES.append(('', ['google_client.json']))
+
+def _valid_google_client(path):
+    """True if `path` is a google_client.json with a non-empty id + secret."""
+    import json
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return bool(isinstance(data, dict) and data.get('client_id')
+                and data.get('client_secret'))
+
+
+def _main_checkout_dir():
+    """The main checkout when building from a `git worktree` (whose own folder
+    never has the gitignored google_client.json), else None."""
+    import subprocess
+    try:
+        common = subprocess.run(
+            ['git', '-C', ROOT, 'rev-parse', '--path-format=absolute',
+             '--git-common-dir'],
+            capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        return None
+    if not common or os.path.basename(common) != '.git':
+        return None
+    main = os.path.dirname(common)
+    return None if os.path.realpath(main) == os.path.realpath(ROOT) else main
+
+
+def find_google_client():
+    """The Google OAuth client file to bundle, or None. Looked for, in order:
+    ./google_client.json (gitignored), the FREEFLO_GOOGLE_CLIENT_ID/SECRET env
+    vars (written to build/google_client.json), then the main checkout's
+    google_client.json when this is a git worktree."""
+    local = os.path.join(ROOT, 'google_client.json')
+    if _valid_google_client(local):
+        return local
+    cid = os.environ.get('FREEFLO_GOOGLE_CLIENT_ID', '')
+    secret = os.environ.get('FREEFLO_GOOGLE_CLIENT_SECRET', '')
+    if cid and secret:
+        import json
+        out = os.path.join(ROOT, 'build', 'google_client.json')
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(out, 'w') as f:
+            json.dump({'client_id': cid, 'client_secret': secret}, f)
+        return out
+    main = _main_checkout_dir()
+    if main:
+        candidate = os.path.join(main, 'google_client.json')
+        if _valid_google_client(candidate):
+            return candidate
+    return None
+
+
+# Bundle the Google OAuth client into Contents/Resources, so the packaged .app
+# can offer backup without a shell env var (a double-clicked app has none).
+# It is .gitignored, which once let a build made from a git worktree ship
+# WITHOUT it: every installed copy then failed each backup with "Could not
+# determine client ID". So a build without it now FAILS, unless that is asked
+# for explicitly with FREEFLO_ALLOW_NO_BACKUP=1 (e.g. a contributor's own
+# build without a Google Cloud project).
+if BUILDING:
+    GOOGLE_CLIENT = find_google_client()
+    if GOOGLE_CLIENT:
+        DATA_FILES.append(('', [GOOGLE_CLIENT]))
+        print(f'setup.py: bundling the Google Backup client from {GOOGLE_CLIENT}')
+    elif os.environ.get('FREEFLO_ALLOW_NO_BACKUP') == '1':
+        print('setup.py: WARNING - building WITHOUT Google Backup '
+              '(FREEFLO_ALLOW_NO_BACKUP=1). Backup will show as not available.',
+              file=sys.stderr)
+    else:
+        sys.exit('setup.py: no Google OAuth client - Google Backup would not work '
+                 'in this build.\n'
+                 '  Put google_client.json ({"client_id": ..., "client_secret": ...}) '
+                 'next to setup.py,\n'
+                 '  or set FREEFLO_GOOGLE_CLIENT_ID and FREEFLO_GOOGLE_CLIENT_SECRET,\n'
+                 '  or set FREEFLO_ALLOW_NO_BACKUP=1 to build without backup on purpose.')
 
 # Telemetry keys (PostHog + Sentry), same pattern as google_client.json: bundled
 # when present, .gitignored, and absent → telemetry stays a no-op.

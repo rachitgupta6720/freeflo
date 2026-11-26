@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 
 import support
 from support import FAKE_HELPER
@@ -20,7 +21,7 @@ try:
     import rumps  # noqa: F401
     import app as app_module
     import config
-    from engine import history, injector
+    from engine import history, injector, feedback
     HAVE_APP = True
 except Exception:                                   # pragma: no cover
     HAVE_APP = False
@@ -1221,6 +1222,152 @@ class AppFlow(unittest.TestCase):
         self.assertEqual(st['email'], 'someone@example.com')
         a._maybe_sync_backup(manual=False)          # backup off: no Keychain either
 
+    # -- Google Backup failure handling ---------------------------------
+
+    def _fake_backup(self, configured=True, error=None):
+        """Replace the Drive sync + Keychain with recorders. `error` is what a
+        sync raises (None: it works)."""
+        self.syncs = []
+        self.forgotten = []
+        self.retries = []
+        state = {'error': error, 'token': 'token-1', 'on_sync': None}
+
+        def sync():
+            self.syncs.append(1)
+            if state['on_sync']:
+                state['on_sync']()
+            if state['error'] is not None:
+                raise state['error']
+            return {'pulled': 3, 'pushed': 3, 'synced_at': 1234.0}
+
+        def disconnect(only_if=None):
+            if only_if is not None and only_if != state['token']:
+                return False
+            self.forgotten.append(1)
+            return True
+        self.patch(app_module.backup, 'sync', sync)
+        self.patch(app_module.backup, 'sync_saved', lambda: None)
+        self.patch(app_module.gauth, 'is_configured', lambda: configured)
+        self.patch(app_module.gauth, 'stored_refresh_token', lambda: state['token'])
+        self.patch(app_module.gauth, 'disconnect', disconnect)
+        self.patch(app_module.FreefloApp, '_schedule_backup_retry',
+                   lambda app_self: self.retries.append(1))
+        self.notified = []
+        self.patch(app_module.rumps, 'notification',
+                   lambda *args, **kw: self.notified.append(args))
+        return state
+
+    def _sync_now(self, a, manual=True):
+        a._maybe_sync_backup(manual=manual)
+        self.assertTrue(self.wait(lambda: not a._backup_lock.locked()))
+
+    def test_backup_in_a_build_without_the_google_client_never_syncs(self):
+        # v1.5 shipped without google_client.json: every sync then failed with
+        # "Could not determine client ID" and was reported as an expired
+        # sign-in. Now nothing is attempted and the page says why.
+        self._fake_backup(configured=False)
+        a = self.make({'backup_account_email': 'someone@example.com',
+                       'backup_enabled': True, 'backup_auth_expired': True})
+        win = a._ui = FakeWindow()
+        self._sync_now(a, manual=False)
+        self._sync_now(a, manual=True)
+        self.assertEqual(self.syncs, [])
+        self.assertEqual(self.retries, [])
+        self.assertNotIn(app_module._RECONNECT_ITEM_TITLE, a.menu)
+        st = win.of('backup_status')[-1]
+        self.assertFalse(st['configured'])
+        self.assertFalse(st['reauth'])          # no dead-end "Sign in again"
+
+    def test_backup_expired_sign_in_stops_retrying_and_drops_the_token(self):
+        from google.auth.exceptions import RefreshError
+        self._fake_backup(error=RefreshError(
+            'invalid_grant: Token has been expired or revoked.',
+            {'error': 'invalid_grant'}))
+        a = self.make({'backup_account_email': 'someone@example.com',
+                       'backup_enabled': True})
+        self.assertTrue(self.wait(lambda: config.load().get('backup_auth_expired')))
+        self.assertTrue(self.wait(lambda: not a._backup_lock.locked()))
+        win = a._ui = FakeWindow()
+        self.assertEqual(self.retries, [])      # no 2-minute loop
+        self.assertEqual(len(self.forgotten), 1)   # dead token removed
+        self.assertTrue(a._reauth_dirty)        # menu item + one notification
+        a._poll_state(None)
+        self.assertIn(app_module._RECONNECT_ITEM_TITLE, a.menu)
+        self.assertEqual([n[1] for n in self.notified], ['Google Backup disconnected'])
+        # Automatic triggers now stand down ...
+        n = len(self.syncs)
+        self._sync_now(a, manual=False)
+        self.assertEqual(len(self.syncs), n)
+        # ... "Back up now" still tries once, without a second notification.
+        self._sync_now(a, manual=True)
+        self.assertEqual(len(self.syncs), n + 1)
+        self.assertFalse(a._reauth_dirty)
+        st = win.of('backup_status')[-1]
+        self.assertTrue(st['reauth'] and st['configured'] and st['connected'])
+        self.assertIn('Sign in again', st['error'])
+
+    def test_backup_failure_racing_a_new_sign_in_keeps_the_new_token(self):
+        # An old sync is refreshing with the dead token when a new sign-in
+        # saves a fresh one: its invalid_grant must not delete the new token
+        # or flag it expired; it syncs again with the new one instead.
+        from google.auth.exceptions import RefreshError
+        state = self._fake_backup(error=RefreshError(
+            'invalid_grant: Token has been expired or revoked.',
+            {'error': 'invalid_grant'}))
+
+        def new_sign_in():
+            if state['token'] == 'token-1':
+                state['token'] = 'token-2'       # saved by connect_full
+            else:
+                state['error'] = None            # the new token works
+        state['on_sync'] = new_sign_in
+        a = self.make({'backup_account_email': 'someone@example.com',
+                       'backup_enabled': True})
+        self.assertTrue(self.wait(lambda: config.load().get('backup_last_synced') == 1234.0))
+        self.assertTrue(self.wait(lambda: not a._backup_lock.locked()))
+        self.assertEqual(len(self.syncs), 2)
+        self.assertEqual(self.forgotten, [])
+        self.assertFalse(config.load().get('backup_auth_expired'))
+        self.assertFalse(a._reauth_dirty)
+
+    def test_backup_client_error_keeps_the_token_and_heals_on_success(self):
+        from google.auth.exceptions import RefreshError
+        state = self._fake_backup(error=RefreshError(
+            'invalid_request: Could not determine client ID from request.',
+            {'error': 'invalid_request'}))
+        a = self.make({'backup_account_email': 'someone@example.com',
+                       'backup_enabled': True})
+        self.assertTrue(self.wait(lambda: config.load().get('backup_auth_expired')))
+        self.assertTrue(self.wait(lambda: not a._backup_lock.locked()))
+        self.assertEqual(self.forgotten, [])    # may work with a fixed build
+        self.assertEqual(self.retries, [])
+        a._poll_state(None)
+        self.assertIn(app_module._RECONNECT_ITEM_TITLE, a.menu)
+        # Next launch (or "Back up now") works again: the warning goes away.
+        state['error'] = None
+        self._sync_now(a, manual=True)
+        s = config.load()
+        self.assertFalse(s.get('backup_auth_expired'))
+        self.assertEqual(s.get('backup_last_synced'), 1234.0)
+        a._poll_state(None)
+        self.assertNotIn(app_module._RECONNECT_ITEM_TITLE, a.menu)
+
+    def test_backup_missing_token_asks_to_sign_in_again(self):
+        self._fake_backup(error=app_module.backup.NotConnected('gone'))
+        a = self.make({'backup_account_email': 'someone@example.com',
+                       'backup_enabled': True})
+        self.assertTrue(self.wait(lambda: config.load().get('backup_auth_expired')))
+        self.assertTrue(self.wait(lambda: not a._backup_lock.locked()))
+        self.assertEqual(self.retries, [])
+
+    def test_backup_transient_failure_is_retried(self):
+        self._fake_backup(error=OSError('offline'))
+        a = self.make({'backup_account_email': 'someone@example.com',
+                       'backup_enabled': True})
+        self.assertTrue(self.wait(lambda: self.retries == [1]))
+        self.assertTrue(self.wait(lambda: not a._backup_lock.locked()))
+        self.assertFalse(config.load().get('backup_auth_expired'))
+
     def test_two_language_final_credits_the_dominant_language(self):
         india = json.loads(json.dumps(self.INDIA))
         india['text'] = 'kal raat ko server down ho gaya'
@@ -1367,6 +1514,98 @@ class AppFlow(unittest.TestCase):
                                                 'open_setup', 'reveal_logs'])
         a._on_ui_message({'action': 'open_setup'})
         self.assertEqual(len(self.windows), 1)
+
+    def _feedback_env(self):
+        logdir = os.path.join(self.dir, 'logs')
+        os.makedirs(logdir)
+        home = os.path.expanduser('~')
+        with open(os.path.join(logdir, 'freeflo.log'), 'w') as f:
+            f.write('INFO freeflo: started from %s/Applications\n' % home)
+            f.write('INFO freeflo: signed in as someone@example.com\n')
+        self.patch(app_module.logs, 'log_dir', lambda: logdir)
+        out = os.path.join(self.dir, 'reports')
+        old = os.environ.get('FREEFLO_REPORT_DIR')
+        os.environ['FREEFLO_REPORT_DIR'] = out
+        self.addCleanup(lambda: os.environ.pop('FREEFLO_REPORT_DIR', None) if old is None
+                        else os.environ.__setitem__('FREEFLO_REPORT_DIR', old))
+        self.clip, self.revealed = [], []
+        self.patch(app_module.FreefloApp, '_copy_to_clipboard',
+                   staticmethod(lambda text: self.clip.append(text)))
+        self.patch(app_module.FreefloApp, '_reveal_in_finder',
+                   staticmethod(lambda path: self.revealed.append(path)))
+        # The real handlers run on a worker thread; run them inline here.
+        self.background = []
+        self.patch(app_module.FreefloApp, '_in_background',
+                   staticmethod(lambda fn, *args: (self.background.append(fn.__name__),
+                                                   fn(*args))))
+        return out
+
+    def test_report_a_problem_opens_github_with_a_scrubbed_zip(self):
+        out = self._feedback_env()
+        a = self.make()
+        a._vocab.add('Zyxwordsecret')
+        win = a._ui = FakeWindow()
+        msg = {'action': 'feedback_submit', 'kind': 'bug', 'text': 'Nothing was typed',
+               'contact': 'octocat', 'include_logs': True}
+        a._on_ui_message({**msg, 'action': 'feedback_preview'})
+        preview = win.of('feedback_preview')[-1]['text']
+        self.assertIn('Title: [Bug] Nothing was typed', preview)
+        self.assertIn('--- logs/freeflo.log ---', preview)
+        a._on_ui_message(msg)
+        result = win.of('feedback_result')[-1]
+        self.assertTrue(result['ok'])
+        zips = os.listdir(out)
+        self.assertEqual(len(zips), 1)
+        path = os.path.join(out, zips[0])
+        self.assertEqual(self.revealed, [path])
+        with zipfile.ZipFile(path) as z:
+            blob = b''.join(z.read(n) for n in z.namelist()).decode('utf-8')
+        self.assertIn('Nothing was typed', blob)
+        self.assertIn('~/Applications', blob)
+        for leak in ('someone@example.com', os.path.expanduser('~') + '/', 'Zyxwordsecret'):
+            self.assertNotIn(leak, blob)
+            self.assertNotIn(leak, preview)
+        url = self.opened[-1]
+        self.assertTrue(url.startswith(feedback.ISSUES_NEW_URL + '?'))
+        self.assertLessEqual(len(url), feedback.MAX_URL_CHARS)
+        self.assertIn('labels=bug', url)
+        self.assertIn('template=bug_report.yml', url)
+        self.assertIn(zips[0], self.clip[-1])
+        # Logs, sysctl and the zip never run on the main thread.
+        self.assertEqual(self.background, ['_feedback_preview_worker',
+                                           '_feedback_submit_worker'])
+
+    def test_feature_request_opens_github_without_logs(self):
+        out = self._feedback_env()
+        a = self.make()
+        win = a._ui = FakeWindow()
+        a._on_ui_message({'action': 'feedback_submit', 'kind': 'feature',
+                          'text': 'A dark menu icon', 'include_logs': True})
+        self.assertTrue(win.of('feedback_result')[-1]['ok'])
+        self.assertIsNone(win.of('feedback_result')[-1]['zip'])
+        self.assertFalse(os.path.exists(out))
+        self.assertEqual(self.revealed, [])
+        self.assertIn('labels=enhancement', self.opened[-1])
+        self.assertNotIn('Recent log lines', self.clip[-1])
+        # Empty: nothing is opened.
+        n = len(self.opened)
+        a._on_ui_message({'action': 'feedback_submit', 'kind': 'feedback', 'text': '  '})
+        self.assertEqual(win.of('feedback_result')[-1], {'ok': False, 'error': 'empty'})
+        self.assertEqual(len(self.opened), n)
+
+    def test_send_without_github_keeps_problem_text_out(self):
+        a = self.make()
+        win = a._ui = FakeWindow()
+        sent = []
+        self.patch(app_module.telemetry, 'capture', lambda e, p=None: sent.append((e, p)))
+        a._on_ui_message({'action': 'feature_request', 'kind': 'bug', 'text': 'It broke'})
+        a._on_ui_message({'action': 'feature_request', 'text': 'More languages'})
+        self.assertEqual(sent[0][1]['kind'], 'bug')
+        self.assertEqual(sent[0][1]['length'], 8)
+        self.assertNotIn('text', sent[0][1])
+        self.assertEqual(sent[1][1]['kind'], 'feature')
+        self.assertEqual(sent[1][1]['text'], 'More languages')
+        self.assertEqual([p['ok'] for p in win.of('feature_ack')], [True, True])
 
 
 if __name__ == '__main__':

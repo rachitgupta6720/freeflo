@@ -198,6 +198,15 @@
   .hero-text{ flex:1; min-width:0; }
   .hero-title{ font-size:15px; font-weight:600; line-height:1.35; }
   .hero-sub{ font-size:12px; color:var(--text-2); margin-top:2px; }
+  /* Home usage tiles: four across, two by two in a narrow window. */
+  .stats{ display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:8px; }
+  @media (max-width:760px){ .stats{ grid-template-columns:repeat(2, minmax(0,1fr)); } }
+  .stat{ padding:12px 14px; min-width:0; }
+  .stat-label{ font-size:12px; color:var(--text-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .stat-value{ font-size:20px; font-weight:600; line-height:1.25; margin-top:4px; font-variant-numeric:tabular-nums;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .stat-value.muted{ color:var(--text-3); }
+  .stat-sub{ font-size:12px; line-height:1.35; color:var(--text-2); margin-top:2px; min-height:1.35em; }
   .callout{ margin:12px 0 0 58px; padding:12px 16px; border-radius:9px; background:var(--fill); line-height:1.45; }
   .callout .msg{ margin-top:4px; }
   .callout.notice{ display:flex; align-items:center; gap:12px; }
@@ -244,6 +253,17 @@
   .lang-badge .bar{ width:70px; }
   .lang-state .btn{ height:24px; padding:0 10px; }
   .confirm{ display:flex; align-items:center; gap:8px; }
+
+  /* help & feedback */
+  .fb-form .row-label{ margin-bottom:10px; }
+  .fb-form .input{ margin-top:8px; }
+  .fb-opt{ display:flex; align-items:center; gap:12px; margin-top:12px; }
+  .fb-opt .row-label{ margin:0; }
+  .fb-preview-btn{ margin:8px 0 0 -12px; }
+  .fb-pre{ margin-top:6px; max-height:240px; overflow:auto; padding:10px 12px; border-radius:8px; background:var(--fill);
+    font-size:12px; line-height:1.45; white-space:pre-wrap; word-break:break-word; color:var(--text-2); }
+  .fb-acts{ display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .fb-acts .msg{ flex:1; min-width:160px; }
 
   details.card{ margin-top:24px; }
   details.card > summary{ list-style:none; display:flex; align-items:center; gap:12px; min-height:44px; padding:12px 16px; border-radius:12px; }
@@ -300,6 +320,16 @@
         <div class="callout notice" id="homeNotice" hidden>
           <span id="homeNoticeText"></span>
           <button class="btn" id="homeNoticeBtn">OK</button>
+        </div>
+      </div>
+
+      <div id="homeStats" hidden>
+        <div class="group-title">Your usage</div>
+        <div class="stats">
+          <div class="card stat" id="statDays"><div class="stat-label">Days used</div><div class="stat-value"></div><div class="stat-sub"></div></div>
+          <div class="card stat" id="statWeek"><div class="stat-label">This week</div><div class="stat-value"></div><div class="stat-sub"></div></div>
+          <div class="card stat" id="statSpeed"><div class="stat-label">Speaking speed</div><div class="stat-value"></div><div class="stat-sub"></div></div>
+          <div class="card stat" id="statSaved"><div class="stat-label">Time saved</div><div class="stat-value"></div><div class="stat-sub"></div></div>
         </div>
       </div>
 
@@ -415,8 +445,11 @@
           <div class="row-label"><div>On this Mac</div><div class="row-desc">Your history is kept on this Mac and survives reinstalling.</div></div>
           <span class="tick"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7"/></svg>On</span>
         </div>
+        <div class="row" id="bUnavailable" hidden>
+          <div class="row-label"><div>Google Drive</div><div class="row-desc">Not available in this version of freeflo. Your history is still kept on this Mac.</div></div>
+        </div>
         <div class="row" id="bDisconnected" hidden>
-          <div class="row-label"><div>Google Drive</div><div class="row-desc">Keep a private copy of your history. Nothing else in your Drive is touched.</div></div>
+          <div class="row-label"><div id="bDiscTitle">Google Drive</div><div class="row-desc" id="bDiscDesc">Keep a private copy of your history. Nothing else in your Drive is touched.</div></div>
           <button class="btn" id="connectBtn">Connect</button>
         </div>
         <div id="bConnected" hidden>
@@ -468,9 +501,43 @@
       </div>
       <div class="group-foot">Your voice is turned into text on this Mac. What you say and what you write are never shared.</div>
 
+      <div class="group-title" id="g-help">Help &amp; feedback</div>
+      <div class="card" id="helpCard">
+        <div class="row fb-entry">
+          <div class="row-label"><div>Report a problem</div><div class="row-desc">Something not working? Tell us what happened.</div></div>
+          <button class="btn" data-fb="bug">Report…</button>
+        </div>
+        <div class="row fb-entry">
+          <div class="row-label"><div>Request a feature</div><div class="row-desc">Tell us what to build next.</div></div>
+          <button class="btn" data-fb="feature">Request…</button>
+        </div>
+        <div class="row fb-entry">
+          <div class="row-label"><div>Send feedback</div><div class="row-desc">Anything else you would like us to know.</div></div>
+          <button class="btn" data-fb="feedback">Write…</button>
+        </div>
+        <div class="row col fb-form" id="fbForm" hidden>
+          <div class="row-label"><div id="fbTitle">Report a problem</div><div class="row-desc" id="fbHint">What happened, and what did you expect?</div></div>
+          <textarea class="area" id="fbText" rows="4" maxlength="5000" placeholder="Describe it in a few words" aria-labelledby="fbTitle"></textarea>
+          <input class="input" type="text" id="fbContact" maxlength="120" placeholder="Email or GitHub username (optional)" aria-label="How to reach you (optional)">
+          <div class="fb-opt" id="fbLogsRow">
+            <div class="row-label"><div id="fbLogsLabel">Include logs</div><div class="row-desc">Settings and recent activity from this Mac. Never what you say.</div></div>
+            <button class="switch" id="fbLogs" role="switch" aria-checked="true" aria-labelledby="fbLogsLabel"></button>
+          </div>
+          <button class="btn plain fb-preview-btn" id="fbPreviewBtn" aria-expanded="false" aria-controls="fbPreviewText">Preview what will be shared</button>
+          <div class="fb-pre sel" id="fbPreviewText" hidden></div>
+          <div class="fb-acts">
+            <span class="msg" id="fbMsg" role="status" aria-live="polite"></span>
+            <button class="btn plain" id="fbCancel">Cancel</button>
+            <button class="btn" id="fbPrivate" hidden>Send without GitHub</button>
+            <button class="btn primary" id="fbSend">Continue on GitHub</button>
+          </div>
+        </div>
+      </div>
+      <div class="group-foot" id="fbFoot">This opens a public issue on GitHub, where freeflo is built in the open. You see everything first, and nothing is sent until you submit it there.</div>
+
       <details class="card" id="advanced">
         <summary>
-          <div class="row-label"><div>Advanced</div><div class="row-desc">Turbo, troubleshooting, updates and feedback.</div></div>
+          <div class="row-label"><div>Advanced</div><div class="row-desc">Turbo, troubleshooting and updates.</div></div>
           <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 2.5 3.5 3.5-3.5 3.5"/></svg>
         </summary>
         <div class="rows">
@@ -516,20 +583,6 @@
           <div class="row" id="updateRow" hidden>
             <div class="row-label"><div>Updates</div><div class="row-desc" id="updateMsg"></div></div>
             <button class="btn" id="updateBtn">Check now</button>
-          </div>
-          <div class="row col">
-            <div class="row-label"><div>Feedback</div><div class="row-desc">Tell us what to build or what went wrong.</div></div>
-            <div class="inline" style="margin-bottom:8px">
-              <div class="seg" id="fbType" role="group" aria-label="Kind of feedback">
-                <button data-kind="Feature request" aria-pressed="true">Idea</button>
-                <button data-kind="Bug report" aria-pressed="false">Problem</button>
-              </div>
-            </div>
-            <textarea class="area" id="fbText" rows="3" placeholder="What would make freeflo better?" aria-label="Your feedback"></textarea>
-            <div class="inline" style="margin-top:8px">
-              <span class="msg" id="fbMsg" style="flex:1" role="status" aria-live="polite"></span>
-              <button class="btn" id="fbSend" style="margin-left:auto">Send</button>
-            </div>
           </div>
         </div>
       </details>
@@ -662,7 +715,7 @@
 
   /* ---------- navigation ---------- */
   const VIEWS = ['home', 'history', 'settings'];
-  const SECTIONS = ['shortcuts', 'language', 'vocabulary', 'appearance', 'sound', 'backup', 'privacy', 'advanced', 'feedback'];
+  const SECTIONS = ['shortcuts', 'language', 'vocabulary', 'appearance', 'sound', 'backup', 'privacy', 'help', 'advanced', 'feedback', 'report'];
   let view = 'home';
   function enterRequests(name){
     if (name === 'home'){ send('get_home'); send('get_shortcuts'); send('get_languages'); }
@@ -676,6 +729,7 @@
     let tab = null;
     if (name === 'saved'){ name = 'history'; tab = 'saved'; }
     if (name === 'request' || name === 'feedback'){ name = 'settings'; section = 'feedback'; }
+    if (name === 'report'){ name = 'settings'; section = 'report'; }
     if (!VIEWS.includes(name)) return;
     view = name;
     document.querySelectorAll('.nav-btn').forEach(b => { if (b.dataset.view === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
@@ -684,9 +738,11 @@
     if (name === 'history' && tab){ histTab = tab; setSeg($('histTabs'), 'tab', histTab); }
     enterRequests(name);
     if (name === 'settings' && SECTIONS.includes(section)){
-      if (section === 'feedback' || section === 'advanced') $('advanced').open = true;
-      const target = section === 'feedback' ? $('fbText') : (section === 'advanced' ? $('advanced') : $('g-' + section));
-      setTimeout(() => { target.scrollIntoView({block: 'start'}); if (section === 'feedback') target.focus(); }, 0);
+      const form = section === 'feedback' || section === 'report';
+      if (form) openFeedback(section === 'report' ? 'bug' : 'feature');
+      if (section === 'advanced') $('advanced').open = true;
+      const target = form ? $('g-help') : (section === 'advanced' ? $('advanced') : $('g-' + section));
+      setTimeout(() => { target.scrollIntoView({block: 'start'}); if (form) $('fbText').focus(); }, 0);
     }
   }
   let lastRefresh = 0;
@@ -797,6 +853,45 @@
     row.appendChild(body); row.appendChild(acts);
     return row;
   }
+  // Usage tiles on Home: how often freeflo is used and how fast you speak.
+  function fmtNum(n){ n = Math.round(+n || 0); try { return n.toLocaleString(); } catch (_) { return String(n); } }
+  function fmtSaved(sec){
+    sec = Math.max(0, +sec || 0);
+    if (sec < 60) return sec > 0 ? 'Under 1 min' : '0 min';
+    const m = Math.round(sec / 60);
+    if (m < 60) return m + ' min';
+    const h = Math.floor(m / 60), r = m % 60;
+    return h + ' h' + (r ? ' ' + r + ' min' : '');
+  }
+  function setStat(id, value, sub, muted){
+    const t = $(id); if (!t) return;
+    const v = t.querySelector('.stat-value');
+    v.textContent = value; v.classList.toggle('muted', !!muted);
+    t.querySelector('.stat-sub').textContent = sub || '';
+  }
+  function renderStats(s){
+    const box = $('homeStats'); if (!box) return;
+    const total = +s.total || 0;
+    box.hidden = !total;
+    if (!total) return;
+    const days = +s.active_days_30 || 0, streak = +s.streak_days || 0;
+    setStat('statDays', days + ' of 30',
+            streak >= 2 ? streak + '-day streak' : 'in the last 30 days');
+    const wk = +s.dictations_week || 0, words = +s.words_week || 0;
+    setStat('statWeek', fmtNum(wk),
+            (wk === 1 ? 'dictation' : 'dictations') + (words ? ' · ' + fmtNum(words) + (words === 1 ? ' word' : ' words') : ''));
+    const wpm = s.wpm_week != null ? +s.wpm_week : (s.wpm_all != null ? +s.wpm_all : null);
+    const typing = +s.typing_wpm || 40;
+    if (wpm == null || !(wpm > 0)){
+      setStat('statSpeed', '—', 'Shows after a few more dictations', true);
+    } else {
+      const x = wpm / typing;
+      setStat('statSpeed', fmtNum(wpm) + ' wpm',
+              x >= 1.2 ? '~' + (x < 3 ? Math.round(x * 10) / 10 : Math.round(x)) + 'x faster than typing'
+                       : 'words per minute');
+    }
+    setStat('statSaved', fmtSaved(s.time_saved_sec), 'vs typing at ' + typing + ' wpm');
+  }
   function onHome(p){
     if (p.ptt_key) home.ptt = p.ptt_key;
     home.enabled = p.enabled !== false; home.alert = p.alert || null;
@@ -805,6 +900,7 @@
     renderStatus(); renderLanguageCards();
     const s = p.stats || {};
     $('recentAside').textContent = s.today ? (s.today + ' today') : '';
+    renderStats(s);
     const box = $('recent'), recent = (p.recent || []).slice(0, 5);
     box.textContent = '';
     if (!recent.length){ box.appendChild(el('div', 'empty', 'Your dictations will show up here.')); return; }
@@ -1213,9 +1309,16 @@
   /* ---------- backup ---------- */
   let bPending = null;
   function onBackup(p){
-    show($('bDisconnected'), !!p.configured && !p.connected);
+    const reauth = !!p.configured && !!p.reauth;
+    show($('bUnavailable'), !p.configured);
+    // An expired sign-in keeps the account row (to disconnect) AND offers
+    // "Sign in again" above it, so the way back in is always on screen.
+    show($('bDisconnected'), !!p.configured && (!p.connected || reauth));
     show($('bConnected'), !!p.configured && !!p.connected);
-    const cb = $('connectBtn'); cb.disabled = false; cb.textContent = p.reauth ? 'Sign in again' : 'Connect';
+    $('bDiscTitle').textContent = reauth ? 'Google sign-in expired' : 'Google Drive';
+    $('bDiscDesc').textContent = reauth ? 'Backup is paused. Sign in again to keep backing up.'
+      : 'Keep a private copy of your history. Nothing else in your Drive is touched.';
+    const cb = $('connectBtn'); cb.disabled = false; cb.textContent = reauth ? 'Sign in again' : 'Connect';
     if (p.connected){
       $('bEmail').textContent = p.email || 'Google Drive';
       setSwitch($('bEnabledSwitch'), !!p.enabled);
@@ -1242,7 +1345,7 @@
   $('bConfirmYes').addEventListener('click', () => { send('google_disconnect', {delete_remote: bPending === 'delete'}); askBackup(null); });
 
   /* ---------- privacy ---------- */
-  function onPrivacy(p){ setSwitch($('analyticsSwitch'), p.analytics !== false); setSwitch($('crashSwitch'), p.crash !== false); }
+  function onPrivacy(p){ setSwitch($('analyticsSwitch'), p.analytics !== false); setSwitch($('crashSwitch'), p.crash !== false); fb.analytics = p.analytics !== false; renderFbPrivate(); }
   onSwitch($('analyticsSwitch'), on => send('set_privacy', {analytics: on}));
   onSwitch($('crashSwitch'), on => send('set_privacy', {crash: on}));
   onSwitch($('saveSwitch'), on => send('set_save_history', {on: on}));
@@ -1301,6 +1404,7 @@
     show($('diagRow'), can.includes('reveal_logs') || can.includes('copy_diagnostics'));
     show($('setupRow'), can.includes('open_setup'));
     show($('updateRow'), can.includes('check_updates'));
+    fb.privateOk = can.includes('send_private'); renderFbPrivate();
     if (p.version && !$('updateMsg').textContent) $('updateMsg').textContent = 'You have version ' + p.version + '.';
   }
   function onUpdateStatus(p){
@@ -1317,24 +1421,80 @@
     else { $('updateMsg').textContent = 'Checking…'; send('check_updates'); }
   });
 
-  /* ---------- advanced: feedback ---------- */
-  let fbKind = 'Feature request';
-  $('fbType').addEventListener('click', e => {
-    const b = e.target.closest('button'); if (!b) return;
-    fbKind = b.dataset.kind; setSeg($('fbType'), 'kind', fbKind);
-    $('fbText').placeholder = fbKind === 'Bug report' ? 'What happened, and what did you expect?' : 'What would make freeflo better?';
-  });
+  /* ---------- help & feedback ---------- */
+  const FB = {
+    bug: {title: 'Report a problem', hint: 'What happened, and what did you expect?',
+          ph: 'For example: nothing was typed after I let go of the key.'},
+    feature: {title: 'Request a feature', hint: 'What would make freeflo better for you?',
+              ph: 'For example: a shortcut that types in a second language.'},
+    feedback: {title: 'Send feedback', hint: 'What you like, what you do not, anything at all.',
+               ph: 'Tell us what you think.'}
+  };
+  const fb = {kind: 'bug', privateOk: false, analytics: true, timer: 0};
+  function fbMsg(text, cls){ const m = $('fbMsg'); m.className = 'msg' + (cls ? ' ' + cls : ''); m.textContent = text || ''; }
+  function renderFbPrivate(){ show($('fbPrivate'), fb.privateOk && fb.analytics && fb.kind !== 'bug'); }
+  function fbPreviewOpen(){ return !$('fbPreviewText').hidden; }
+  function setFbPreview(on){
+    show($('fbPreviewText'), on);
+    $('fbPreviewBtn').setAttribute('aria-expanded', on ? 'true' : 'false');
+    $('fbPreviewBtn').textContent = on ? 'Hide preview' : 'Preview what will be shared';
+  }
+  function openFeedback(kind){
+    fb.kind = FB[kind] ? kind : 'feedback';
+    const c = FB[fb.kind];
+    $('fbTitle').textContent = c.title; $('fbHint').textContent = c.hint; $('fbText').placeholder = c.ph;
+    document.querySelectorAll('#helpCard .fb-entry').forEach(r => show(r, false));
+    show($('fbForm'), true); show($('fbLogsRow'), fb.kind === 'bug');
+    setFbPreview(false); $('fbPreviewText').textContent = ''; fbMsg('');
+    $('fbSend').disabled = false; $('fbPrivate').disabled = false;
+    renderFbPrivate();
+  }
+  function closeFeedback(){
+    show($('fbForm'), false); setFbPreview(false); fbMsg('');
+    document.querySelectorAll('#helpCard .fb-entry').forEach(r => show(r, true));
+  }
+  function fbPayload(){
+    return {kind: fb.kind, text: $('fbText').value.trim(), contact: $('fbContact').value.trim(),
+            include_logs: fb.kind === 'bug' && isOn($('fbLogs'))};
+  }
+  function requestFbPreview(){
+    if (!fbPreviewOpen()) return;
+    if (!$('fbPreviewText').textContent) $('fbPreviewText').textContent = 'Putting it together…';
+    send('feedback_preview', fbPayload());
+  }
+  function fbNeedsText(){
+    if ($('fbText').value.trim()) return false;
+    fbMsg('Write a few words first.', 'err'); $('fbText').focus(); return true;
+  }
+  document.querySelectorAll('#helpCard [data-fb]').forEach(b => b.addEventListener('click', () => { openFeedback(b.dataset.fb); $('fbText').focus(); }));
+  $('fbCancel').addEventListener('click', closeFeedback);
+  onSwitch($('fbLogs'), () => requestFbPreview());
+  ['fbText', 'fbContact'].forEach(id => $(id).addEventListener('input', () => {
+    clearTimeout(fb.timer); fb.timer = setTimeout(requestFbPreview, 400);
+  }));
+  $('fbPreviewBtn').addEventListener('click', () => { const on = !fbPreviewOpen(); setFbPreview(on); if (on) requestFbPreview(); });
+  function onFeedbackPreview(p){ if (fbPreviewOpen()) $('fbPreviewText').textContent = p.text || 'Could not put the report together. Try again.'; }
   $('fbSend').addEventListener('click', () => {
-    const t = $('fbText').value.trim(), m = $('fbMsg');
-    if (!t){ m.className = 'msg err'; m.textContent = 'Write a few words first.'; $('fbText').focus(); return; }
-    $('fbSend').disabled = true; m.className = 'msg'; m.textContent = 'Sending…';
-    send('feature_request', {text: fbKind + ': ' + t});
+    if (fbNeedsText()) return;
+    $('fbSend').disabled = true; fbMsg('Opening GitHub…');
+    send('feedback_submit', fbPayload());
+  });
+  function onFeedbackResult(p){
+    $('fbSend').disabled = false;
+    if (p.ok) fbMsg(p.zip ? 'Opened on GitHub. The report file is shown in Finder: drag it into the issue. The text is also on your clipboard.'
+                          : p.zip_error ? 'Opened on GitHub, but the report file could not be saved. The text is on your clipboard: paste it into the issue.'
+                          : 'Opened on GitHub. The text is also on your clipboard.', 'ok');
+    else fbMsg(p.error === 'empty' ? 'Write a few words first.' : 'That did not work. Try again.', 'err');
+  }
+  $('fbPrivate').addEventListener('click', () => {
+    if (fbNeedsText()) return;
+    $('fbPrivate').disabled = true; fbMsg('Sending…');
+    send('feature_request', {kind: fb.kind, text: $('fbText').value.trim()});
   });
   function onFeatureAck(p){
-    const m = $('fbMsg'); $('fbSend').disabled = false;
-    if (p.ok){ m.className = 'msg ok'; m.textContent = 'Sent. Thank you!'; $('fbText').value = ''; }
-    else { m.className = 'msg err'; m.textContent = 'That did not go through. Try again.'; }
-    setTimeout(() => { m.textContent = ''; }, 5000);
+    $('fbPrivate').disabled = false;
+    if (p.ok){ fbMsg('Sent. Thank you!', 'ok'); $('fbText').value = ''; }
+    else fbMsg('That did not go through. Try again.', 'err');
   }
 
   /* ---------- events from Python (and from ui/window.py) ---------- */
@@ -1351,6 +1511,8 @@
     privacy: onPrivacy,
     theme: onTheme,
     feature_ack: onFeatureAck,
+    feedback_preview: onFeedbackPreview,
+    feedback_result: onFeedbackResult,
     turbo_status: onTurbo,
     turbo_progress: onTurboProgress,
     apple_refine: onAppleRefine,

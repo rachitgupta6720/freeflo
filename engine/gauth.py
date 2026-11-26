@@ -82,20 +82,39 @@ def is_connected():
     return keyring.get_password(_KEYRING_SERVICE, _KEYRING_ACCOUNT) is not None
 
 
+def auth_error_code(exc):
+    """The terminal OAuth error code carried by `exc` ('invalid_grant', ...),
+    or None when `exc` is not a terminal sign-in failure."""
+    if not isinstance(exc, RefreshError):
+        return None
+    # google-auth raises RefreshError(message, error_dict); prefer the structured
+    # code over the message, which is not a stable contract.
+    for arg in getattr(exc, 'args', ()):
+        if isinstance(arg, dict) and 'error' in arg:
+            code = arg['error']
+            return code if code in _TERMINAL_AUTH_ERRORS else None
+    text = str(exc)
+    for code in sorted(_TERMINAL_AUTH_ERRORS):
+        if code in text:
+            return code
+    return None
+
+
 def is_auth_expired(exc):
     """True if `exc` means the stored credentials are dead and only a fresh
     sign-in can fix it. Callers use this to stop retrying — so it must stay
     strict: a transient failure classified as terminal would quietly disable
     backup until the user noticed."""
-    if not isinstance(exc, RefreshError):
-        return False
-    # google-auth raises RefreshError(message, error_dict); prefer the structured
-    # code over the message, which is not a stable contract.
-    for arg in getattr(exc, 'args', ()):
-        if isinstance(arg, dict) and 'error' in arg:
-            return arg['error'] in _TERMINAL_AUTH_ERRORS
-    text = str(exc)
-    return any(code in text for code in _TERMINAL_AUTH_ERRORS)
+    return auth_error_code(exc) is not None
+
+
+def token_is_dead(exc):
+    """True when the stored refresh token itself is expired or revoked
+    (invalid_grant), so keeping it in the Keychain is pointless. A client-side
+    failure (invalid_request / invalid_client, e.g. a build without the OAuth
+    client baked in) leaves the token alone: it may work again with a
+    correctly built app."""
+    return auth_error_code(exc) == 'invalid_grant'
 
 
 def connect():
@@ -123,7 +142,13 @@ def connect_full():
     flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
     # timeout_seconds bounds the wait: if the user abandons the browser tab the
     # local server stops instead of leaving the thread and socket alive forever.
-    creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=300)
+    # prompt='consent' makes Google issue a NEW refresh token every time. Without
+    # it, signing in again after the old token expired (the "Sign in again"
+    # path) can come back with no refresh token at all, leaving nothing to save.
+    creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=300,
+                                  prompt='consent')
+    if not creds.refresh_token:
+        raise RuntimeError('Google did not return a sign-in token. Please try again.')
     keyring.set_password(_KEYRING_SERVICE, _KEYRING_ACCOUNT, creds.refresh_token)
     return _fetch_userinfo(creds)
 
@@ -140,19 +165,43 @@ def get_identity():
         return None
 
 
-def disconnect():
+def stored_refresh_token():
+    """The refresh token in the Keychain, or None. Reads the Keychain, so
+    only from a worker thread (it can put up a password prompt)."""
+    try:
+        return keyring.get_password(_KEYRING_SERVICE, _KEYRING_ACCOUNT)
+    except Exception:
+        return None
+
+
+def disconnect(only_if=None):
     """Revoke local access to this account. Does not touch the remote backup
-    file — see engine.backup.delete_remote() for that."""
+    file — see engine.backup.delete_remote() for that.
+
+    ``only_if``: remove the stored token only while it is still this one --
+    a sync whose refresh failed must not delete a token that a sign-in
+    finishing meanwhile has just saved. Returns False when it kept it."""
+    if only_if is not None and stored_refresh_token() != only_if:
+        return False
     try:
         keyring.delete_password(_KEYRING_SERVICE, _KEYRING_ACCOUNT)
     except keyring.errors.PasswordDeleteError:
         pass
+    return True
 
 
 def get_credentials():
     """Fresh, refreshed Credentials built from the stored refresh token, or
     None if not connected. Always refreshes rather than also caching an
-    access token — simpler, and cheap given how infrequently sync runs."""
+    access token — simpler, and cheap given how infrequently sync runs.
+
+    Raises NotConfigured when this build has no OAuth client: refreshing with
+    an empty client id can only fail ("Could not determine client ID"), so
+    it is never attempted."""
+    if not is_configured():
+        raise NotConfigured(
+            'This build of freeflo has no Google Backup credentials configured.'
+        )
     refresh_token = keyring.get_password(_KEYRING_SERVICE, _KEYRING_ACCOUNT)
     if not refresh_token:
         return None
