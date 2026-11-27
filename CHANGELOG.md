@@ -14,6 +14,31 @@ and this project follows [Semantic Versioning](https://semver.org/): `MAJOR.MINO
 
 ## [Unreleased]
 
+### Fixed
+- **Choosing a second language works again.** Picking a second language in
+  Settings had no effect: the choice was dropped on its way from the window
+  to the app, and dictation kept using one language.
+- **Google Drive backup.** The 1.5.0 download shipped without its Google
+  credentials, so "Connect Google Drive" failed with "Could not determine
+  client ID". Builds now refuse to package without them. An expired sign-in
+  now shows **Sign in again** instead of failing quietly, and freeflo stops
+  retrying a sign-in Google has already rejected.
+
+### Added
+- **Structure with Apple Intelligence** (Settings → Advanced). This uses Apple's
+  model on your Mac to put what you said into clear bullet points or clean
+  sentences. It only rearranges your own words: it does not add, answer or
+  summarise. If the result drops or invents content, freeflo pastes exactly
+  what you said instead. Needs Apple Intelligence switched on.
+- **Your usage on Home.** Home shows how many days you used freeflo, your
+  dictations this week, your speaking speed in words per minute, and the time
+  saved compared with typing.
+- **Help & feedback.** Report a problem, request a feature or send feedback
+  from Settings or the menu bar (**Report a Problem…**). freeflo prepares a
+  report with recent logs and Mac details, with personal paths and transcript
+  text removed. You can preview it before sending, and it opens as a GitHub
+  issue: no account with us and nothing sent in the background.
+
 ## [1.5.0] - 2026-11-16
 
 ### Changed
