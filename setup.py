@@ -147,8 +147,8 @@ OPTIONS = {
         'CFBundleName': 'freeflo',
         'CFBundleDisplayName': 'freeflo',
         'CFBundleIdentifier': 'com.freeflo.app',
-        'CFBundleVersion': '1.5.0',
-        'CFBundleShortVersionString': '1.5.0',
+        'CFBundleVersion': '1.6.0',
+        'CFBundleShortVersionString': '1.6.0',
         # The on-device transcriber (Speech framework: SpeechAnalyzer) only
         # exists on macOS 26+. Older systems refuse to launch the app with the
         # standard "requires a newer macOS" message instead of a broken one.

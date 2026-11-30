@@ -14,6 +14,8 @@ and this project follows [Semantic Versioning](https://semver.org/): `MAJOR.MINO
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-11-30
+
 ### Fixed
 - **Choosing a second language works again.** Picking a second language in
   Settings had no effect: the choice was dropped on its way from the window
